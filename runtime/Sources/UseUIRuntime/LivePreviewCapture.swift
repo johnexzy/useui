@@ -128,7 +128,7 @@ private struct PreviewCaptureScope {
         let scale = min(1, 720 / max(viewport.width, viewport.height))
         configuration.width = max(1, Int((viewport.width * scale).rounded(.up)))
         configuration.height = max(1, Int((viewport.height * scale).rounded(.up)))
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 15)
         configuration.queueDepth = 3
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.showsCursor = false

@@ -31,6 +31,7 @@ pub struct Config {
     pub env: Vec<(OsString, OsString)>,
     pub authority: Authority,
     pub handshake_budget: Duration,
+    pub shutdown_grace: Duration,
 }
 impl Config {
     pub fn new(program: impl Into<PathBuf>, authority: Authority) -> Self {
@@ -40,6 +41,7 @@ impl Config {
             env: Vec::new(),
             authority,
             handshake_budget: Duration::from_secs(5),
+            shutdown_grace: Duration::from_millis(250),
         }
     }
 }

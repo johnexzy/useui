@@ -19,13 +19,214 @@ let lastError = null;
 let reconnectTimer = null;
 let reconnectDelayMs = 1000;
 
-// Visual UX, respectful Tab Group tracking, and graceful Pause Gate state.
+// Visual UX, multi-agent session isolation, respectful Tab Group tracking, and Pause Gate.
 let visualEnabled = true;
+let dedicatedWindowEnabled = false;
+let lastCaptureError = null;
+const dedicatedWindowsBySession = new Map(); // sessionId -> chromeWindowId
 let paused = false;
 let inFlightCount = 0;
 const pauseWaiters = [];
-const agentTabIds = new Set();
+const agentTabMeta = new Map(); // tabId -> { sessionId, label, accent }
 const recentActivity = []; // newest first, max 16
+
+const prefsReady = (async () => {
+  try {
+    const stored = await chrome.storage?.local?.get(["visualEnabled", "dedicatedWindowEnabled"]);
+    if (typeof stored?.visualEnabled === "boolean") visualEnabled = stored.visualEnabled;
+    if (typeof stored?.dedicatedWindowEnabled === "boolean") dedicatedWindowEnabled = stored.dedicatedWindowEnabled;
+  } catch {
+    // Storage unavailable in restricted context.
+  }
+})();
+
+function savePrefs() {
+  try {
+    chrome.storage?.local?.set({ visualEnabled, dedicatedWindowEnabled }).catch(() => {});
+  } catch {
+    // Ignore storage write failure.
+  }
+}
+
+// Extension-wide batchRead semaphore: prevents overlapping parallel batchRead calls
+// from stampeding Chrome IPC or triggering origin WAF rate limits.
+const MAX_GLOBAL_BATCH_WORKERS = 4;
+let activeBatchWorkers = 0;
+const batchWorkerQueue = [];
+
+async function acquireBatchSlot(deadlineMs) {
+  while (activeBatchWorkers >= MAX_GLOBAL_BATCH_WORKERS) {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      throw bridgeError("timeout", "batchRead timed out waiting for worker slot");
+    }
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const idx = batchWorkerQueue.indexOf(wake);
+        if (idx >= 0) batchWorkerQueue.splice(idx, 1);
+        resolve();
+      }, Math.min(remaining, 250));
+      const wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      batchWorkerQueue.push(wake);
+    });
+  }
+  activeBatchWorkers += 1;
+}
+
+function releaseBatchSlot() {
+  activeBatchWorkers = Math.max(0, activeBatchWorkers - 1);
+  const next = batchWorkerQueue.shift();
+  if (next) next();
+}
+
+function remainingMs(deadlineMs, maxMs = 15000) {
+  return Math.max(0, Math.min(maxMs, deadlineMs - Date.now()));
+}
+
+async function downscaleJpegDataUrl(dataUrl, maxWidth = 960, quality = 0.72) {
+  if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") {
+    return null;
+  }
+  const resp = await fetch(dataUrl);
+  const blob = await resp.blob();
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality });
+    const bytes = new Uint8Array(await outBlob.arrayBuffer());
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function getTabWindowBounds(tab) {
+  if (!tab || typeof tab.windowId !== "number") return undefined;
+  try {
+    const win = await chrome.windows.get(tab.windowId);
+    if (
+      win &&
+      typeof win.left === "number" &&
+      typeof win.top === "number" &&
+      typeof win.width === "number" &&
+      typeof win.height === "number" &&
+      win.width > 0 &&
+      win.height > 0
+    ) {
+      return { x: win.left, y: win.top, width: win.width, height: win.height };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function captureActiveTabPreview(tab) {
+  if (!visualEnabled || !tab || !tab.active || typeof tab.windowId !== "number") return null;
+  if (!isScriptableUrl(tab.url)) return null;
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 55 });
+    const prefix = "data:image/jpeg;base64,";
+    if (typeof dataUrl !== "string" || !dataUrl.startsWith(prefix)) {
+      lastCaptureError = "captureVisibleTab returned non-JPEG payload";
+      return null;
+    }
+    lastCaptureError = null;
+    try {
+      const scaled = await downscaleJpegDataUrl(dataUrl, 960, 0.72);
+      if (scaled && scaled.length <= 650_000) return scaled;
+    } catch {
+      // Fall through to raw capture below if OffscreenCanvas fails.
+    }
+    const rawBase64 = dataUrl.slice(prefix.length);
+    if (rawBase64.length <= 650_000) return rawBase64;
+    const smallerUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 28 });
+    if (typeof smallerUrl === "string" && smallerUrl.startsWith(prefix)) {
+      const smaller = smallerUrl.slice(prefix.length);
+      if (smaller.length <= 650_000) return smaller;
+    }
+    lastCaptureError = "captured preview exceeded 650KB budget";
+    return null;
+  } catch (err) {
+    lastCaptureError = err?.message || String(err);
+    return null;
+  }
+}
+
+function sessionFromParams(params) {
+  const s = params?._session;
+  if (s && typeof s === "object" && typeof s.id === "string" && s.id) {
+    return {
+      id: s.id,
+      slot: typeof s.slot === "number" ? s.slot : 0,
+      label: typeof s.label === "string" && s.label ? s.label : "UseUI",
+      color: normalizeGroupColor(s.color),
+      accent: typeof s.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(s.accent) ? s.accent : "#66E9BC",
+    };
+  }
+  return { id: "default", slot: 0, label: "UseUI", color: "cyan", accent: "#66E9BC" };
+}
+
+async function resolveDedicatedWindowId(sessionId = "default") {
+  const existingId = dedicatedWindowsBySession.get(sessionId);
+  if (typeof existingId === "number") {
+    try {
+      const existing = await chrome.windows.get(existingId);
+      if (existing && existing.type === "normal") return existingId;
+    } catch {
+      dedicatedWindowsBySession.delete(sessionId);
+    }
+  }
+  return null;
+}
+
+// Opens a tab in this session's dedicated unfocused Chrome window when Dedicated Live Window
+// mode is enabled, so concurrent agents each get their own isolated live window without
+// ever stealing focus from the user or overwriting another agent's active tab.
+async function openAgentTab(url, requestedActive, session) {
+  if (!dedicatedWindowEnabled) {
+    return await chrome.tabs.create({ url, active: Boolean(requestedActive) });
+  }
+  const existingWinId = await resolveDedicatedWindowId(session.id);
+  if (typeof existingWinId === "number") {
+    return await chrome.tabs.create({ url, windowId: existingWinId, active: true });
+  }
+  const offset = (session.slot % 4) * 32;
+  const win = await chrome.windows.create({
+    url,
+    focused: false,
+    type: "normal",
+    width: 1240,
+    height: 820,
+    left: 60 + offset,
+    top: 60 + offset,
+  });
+  dedicatedWindowsBySession.set(session.id, win.id);
+  if (win.tabs && win.tabs[0]) return win.tabs[0];
+  const tabs = await chrome.tabs.query({ windowId: win.id, active: true });
+  if (tabs[0]) return tabs[0];
+  throw bridgeError("tab_not_found", "Failed to locate tab in dedicated UseUI window");
+}
+
+function excerptFromText(text, maxLen = 180) {
+  if (typeof text !== "string" || !text.trim()) return undefined;
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.length > maxLen ? compact.slice(0, maxLen - 1) + "…" : compact;
+}
 
 function recordActivity(label, opts = {}) {
   const entry = {
@@ -50,23 +251,21 @@ function finishActivity(entry, ok, finalLabel) {
 
 function updateBadge() {
   try {
+    const show = (text, background, foreground) => {
+      chrome.action.setBadgeText({ text });
+      if (!text) return;
+      chrome.action.setBadgeBackgroundColor({ color: background });
+      chrome.action.setBadgeTextColor?.({ color: foreground });
+    };
     if (!connected) {
-      chrome.action.setBadgeText({ text: "OFF" });
-      chrome.action.setBadgeBackgroundColor({ color: "#506173" });
-      return;
+      show("OFF", "#506173", "#F2F7F5");
+    } else if (paused) {
+      show("II", "#F5A623", "#101C2C");
+    } else if (inFlightCount > 0) {
+      show(inFlightCount > 9 ? "9+" : String(inFlightCount), "#66E9BC", "#101C2C");
+    } else {
+      show("", "", ""); // Idle: the icon alone says UseUI is ready.
     }
-    if (paused) {
-      chrome.action.setBadgeText({ text: "II" });
-      chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
-      return;
-    }
-    if (inFlightCount > 0) {
-      chrome.action.setBadgeText({ text: inFlightCount > 9 ? "9+" : String(inFlightCount) });
-      chrome.action.setBadgeBackgroundColor({ color: "#059669" });
-      return;
-    }
-    chrome.action.setBadgeText({ text: "ON" });
-    chrome.action.setBadgeBackgroundColor({ color: "#10B981" });
   } catch {
     // Ignore badge errors in headless/unfocused environments.
   }
@@ -189,6 +388,13 @@ async function handleNativeRequest(targetPort, msg) {
   const id = msg?.id ?? "unknown";
   const action = msg?.action;
   const params = msg?.params ?? {};
+  // Honor top-level timeoutMs supplied by the Rust bridge as the single authoritative budget.
+  const timeoutMs =
+    typeof msg?.timeoutMs === "number" && msg.timeoutMs > 0
+      ? msg.timeoutMs
+      : typeof params.timeoutMs === "number" && params.timeoutMs > 0
+        ? params.timeoutMs
+        : 15000;
   const t0 = Date.now();
   const isTracked = action && action !== "ping" && action !== "listTabs";
   if (isTracked) {
@@ -196,7 +402,7 @@ async function handleNativeRequest(targetPort, msg) {
     updateBadge();
   }
   try {
-    const data = await dispatchAction(action, params);
+    const data = await dispatchAction(action, params, timeoutMs);
     safePost(targetPort, {
       id,
       ok: true,
@@ -247,28 +453,27 @@ function normalizeGroupColor(color) {
   return "cyan";
 }
 
-function formatGroupTitle(label) {
-  const clean = typeof label === "string" ? label.trim().slice(0, 28) : "";
-  return clean ? `UseUI · ${clean}` : "UseUI";
+function formatGroupTitle(label, sessionLabel = "UseUI") {
+  const clean = typeof label === "string" ? label.trim().slice(0, 24) : "";
+  const prefix = sessionLabel && sessionLabel !== "UseUI" ? sessionLabel : "UseUI";
+  return clean ? `${prefix} · ${clean}` : prefix;
 }
 
 // Respectful Chrome Tab Grouping: discovers authoritative Chrome group state via
-// chrome.tabGroups.query (resilient across MV3 service-worker restarts) and only
-// groups UseUI-owned tabs — never hijacking the user's personal tabs.
+// chrome.tabGroups.query (resilient across MV3 service-worker restarts) and keeps
+// each concurrent agent session in its own color-coded Chrome Tab Group.
 async function addTabToSessionGroup(tab, opts = {}) {
   if (!chrome.tabGroups || !tab || typeof tab.id !== "number") return null;
-  const title = formatGroupTitle(opts.groupLabel);
-  const color = normalizeGroupColor(opts.groupColor);
+  const session = opts.session || { label: "UseUI", color: "cyan" };
+  const title = formatGroupTitle(opts.groupLabel, session.label);
+  const color = normalizeGroupColor(opts.groupColor || session.color);
   const collapsed = Boolean(opts.collapsed);
   const windowId = tab.windowId;
   try {
     const groups = await chrome.tabGroups.query({ windowId });
-    // Reuse an existing exact-title group, or any non-reading "UseUI" session group in this window.
     const existing =
       groups.find((g) => g.title === title) ||
-      (!opts.groupLabel
-        ? groups.find((g) => g.title === "UseUI" || (g.title?.startsWith("UseUI · ") && !g.title.startsWith("UseUI · Reading")))
-        : null);
+      (!opts.groupLabel ? groups.find((g) => g.title === session.label) : null);
 
     let groupId;
     if (existing) {
@@ -317,7 +522,7 @@ async function ensureStageInjected(tabId) {
   try {
     const check = await chrome.scripting.executeScript({
       target: { tabId },
-      func: () => Boolean(window.__useuiStage && window.__useuiStage.version === "1.1.0"),
+      func: () => Boolean(window.__useuiStage && window.__useuiStage.version === "1.7.0"),
     });
     if (check?.[0]?.result === true) return true;
     await chrome.scripting.executeScript({
@@ -341,7 +546,16 @@ async function showTabStageStatus(tab, labelText, state = "active", opts = {}) {
       func: (lbl, st, options) => {
         if (window.__useuiStage) window.__useuiStage.setStatus(lbl, st, options);
       },
-      args: [labelText, state, { tag: opts.tag || "UseUI", idleMs: opts.idleMs ?? 2600 }],
+      args: [
+        labelText,
+        state,
+        {
+          tag: opts.tag || "UseUI",
+          accent: opts.accent || "#66E9BC",
+          idleMs: opts.idleMs ?? 300000,
+          thinking: opts.thinking !== false,
+        },
+      ],
     });
   } catch {
     // Non-fatal visual error.
@@ -638,7 +852,7 @@ function collectSnapshotInPage(opts) {
 // smoothly when the tab is visibly watched, and running with 0ms overhead when hidden.
 async function executeDomStepInPage(step, snapshotId, visualOpts) {
   const kind = step.kind;
-  const showVisual = Boolean(visualOpts?.enabled) && document.visibilityState === "visible" && Boolean(window.__useuiStage);
+  const showVisual = Boolean(visualOpts?.enabled) && Boolean(window.__useuiStage);
   const stepSuffix = visualOpts?.totalSteps > 1 ? ` · ${visualOpts.stepIndex + 1}/${visualOpts.totalSteps}` : "";
   const reducedMotion = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
@@ -654,6 +868,56 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
       fallback;
     const clean = String(raw || "").replace(/\s+/g, " ").trim();
     return clean.length > 34 ? clean.slice(0, 33) + "…" : clean;
+  }
+
+  function explicitIntent() {
+    const raw = step.intent || visualOpts?.intent || "";
+    const clean = String(raw).replace(/\s+/g, " ").trim();
+    if (!clean) return null;
+    return clean.length > 46 ? clean.slice(0, 45) + "…" : clean;
+  }
+
+  function describeClickPrompt(el) {
+    const custom = explicitIntent();
+    if (custom) return custom;
+    const lbl = shortLabel(el, step.text || "");
+    const lower = lbl.toLowerCase();
+    const inModal = Boolean(
+      el?.closest?.('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="modal" i], [class*="dialog" i]')
+    );
+    const isCloseWord =
+      lower === "×" ||
+      lower === "✕" ||
+      lower === "x" ||
+      lower === "close" ||
+      lower === "dismiss" ||
+      lower === "cancel" ||
+      lower.startsWith("close ") ||
+      lower.startsWith("dismiss ");
+    if (inModal && isCloseWord) return "Closing the modal";
+    if (isCloseWord) return lower === "cancel" ? "Cancelling" : "Closing dialog";
+    if (!lbl) return "Clicking element";
+    const tag = el?.tagName;
+    const role = (el?.getAttribute?.("role") || "").toLowerCase();
+    if (tag === "A" || role === "link") return `Opening ${lbl}`;
+    if (tag === "INPUT" && (el.type === "checkbox" || el.type === "radio")) return `Selecting ${lbl}`;
+    if (role === "switch" || role === "checkbox") return `Toggling ${lbl}`;
+    if ((tag === "BUTTON" || role === "button") && lbl.length <= 22 && !lower.includes("button")) {
+      return `Clicking the ${lbl} button`;
+    }
+    return `Clicking ${lbl}`;
+  }
+
+  function describeTypePrompt(el) {
+    const custom = explicitIntent();
+    if (custom) return custom;
+    const inputType = el?.tagName === "INPUT" ? (el.getAttribute("type") || "").toLowerCase() : "";
+    if (inputType === "password") return "Entering password";
+    const lbl = shortLabel(el);
+    if (inputType === "search" || lbl.toLowerCase().includes("search")) {
+      return lbl && lbl.length <= 24 ? `Searching in ${lbl}` : "Typing search query";
+    }
+    return lbl ? `Typing in ${lbl}` : "Typing text";
   }
 
   function plainRect(el) {
@@ -764,20 +1028,32 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
 
   if (kind === "scroll") {
     const scrollBehavior = showVisual && !reducedMotion ? "smooth" : "instant";
+    const custom = explicitIntent();
     if (step.ref || step.text || step.selector) {
       const { el, error } = resolveTarget();
       if (error) return { ok: false, error };
+      const lbl = shortLabel(el);
+      const narration = custom || (lbl ? `Scrolling to ${lbl}` : "Scrolling");
       if (showVisual) {
-        const lbl = shortLabel(el);
-        await window.__useuiStage.animateScroll("down", lbl ? `Scrolling to "${lbl}"${stepSuffix}` : `Scrolling${stepSuffix}`);
+        await window.__useuiStage.animateScroll("down", `${narration}${stepSuffix}`, {
+          tag: visualOpts?.tag || "UseUI",
+          accent: visualOpts?.accent,
+        });
       }
       el.scrollIntoView({ behavior: scrollBehavior, block: "center", inline: "nearest" });
       if (scrollBehavior === "smooth") await new Promise((res) => setTimeout(res, 170));
-      return { ok: true, scrollY: Math.round(window.scrollY || 0), narration: "Scrolled to target" };
+      return { ok: true, scrollY: Math.round(window.scrollY || 0), narration, actionKind: "scroll", scrollDirection: "down" };
     }
     const dir = step.direction || (typeof step.deltaY === "number" && step.deltaY < 0 ? "up" : "down");
+    const scrollDirection = dir === "up" || dir === "top" ? "up" : "down";
+    const narration =
+      custom ||
+      (dir === "top" ? "Scrolling to top" : dir === "bottom" ? "Scrolling to bottom" : `Scrolling ${scrollDirection}`);
     if (showVisual) {
-      await window.__useuiStage.animateScroll(dir, `Scrolling ${dir}${stepSuffix}`);
+      await window.__useuiStage.animateScroll(scrollDirection, `${narration}${stepSuffix}`, {
+        tag: visualOpts?.tag || "UseUI",
+        accent: visualOpts?.accent,
+      });
     }
     if (step.direction === "top") {
       window.scrollTo({ top: 0, behavior: scrollBehavior });
@@ -793,7 +1069,13 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
       window.scrollBy({ top: dy, behavior: scrollBehavior });
     }
     if (scrollBehavior === "smooth") await new Promise((res) => setTimeout(res, 170));
-    return { ok: true, scrollY: Math.round(window.scrollY || 0), narration: `Scrolled ${dir}` };
+    return {
+      ok: true,
+      scrollY: Math.round(window.scrollY || 0),
+      narration,
+      actionKind: "scroll",
+      scrollDirection,
+    };
   }
 
   if (kind === "click") {
@@ -802,13 +1084,15 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
     if (!el) return { ok: false, error: { code: "invalid_request", message: "click requires ref, text, or selector" } };
     await scrollControlIntoView(el);
     const rect = plainRect(el);
-    const lbl = shortLabel(el, step.text || "");
-    const narration = lbl ? `Clicking "${lbl}"` : "Clicking element";
+    const narration = describeClickPrompt(el);
     if (showVisual) {
       await window.__useuiStage.animateClick(rect, `${narration}${stepSuffix}`, {
         tag: visualOpts?.tag || "UseUI",
+        accent: visualOpts?.accent,
       });
     }
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const init = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
@@ -823,7 +1107,15 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
       if (showVisual) window.__useuiStage.setStatus("Click failed", "error");
       return { ok: false, error: { code: "click_failed", message: String(e) } };
     }
-    return { ok: true, tag: el.tagName, href: el.href || undefined, narration };
+    return {
+      ok: true,
+      tag: el.tagName,
+      href: el.href || undefined,
+      narration,
+      actionKind: "click",
+      nx: Math.max(0, Math.min(1, cx / vw)),
+      ny: Math.max(0, Math.min(1, cy / vh)),
+    };
   }
 
   if (kind === "type") {
@@ -832,12 +1124,13 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
     if (!el) return { ok: false, error: { code: "invalid_request", message: "type requires ref, text target, or selector" } };
     await scrollControlIntoView(el);
     const rect = plainRect(el);
-    const isPassword = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "password";
-    const lbl = isPassword ? "password field" : shortLabel(el);
-    const narration = lbl ? `Typing in "${lbl}"` : "Typing text";
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const narration = describeTypePrompt(el);
     if (showVisual) {
       await window.__useuiStage.animateType(rect, `${narration}${stepSuffix}`, {
         tag: visualOpts?.tag || "UseUI",
+        accent: visualOpts?.accent,
       });
     }
     if (typeof el.focus === "function") el.focus({ preventScroll: true });
@@ -862,7 +1155,13 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
         try { el.form.requestSubmit(); } catch { /* ignore */ }
       }
     }
-    return { ok: true, narration };
+    return {
+      ok: true,
+      narration,
+      actionKind: "type",
+      nx: Math.max(0, Math.min(1, (rect.left + Math.min(18, rect.width * 0.25)) / vw)),
+      ny: Math.max(0, Math.min(1, (rect.top + rect.height / 2) / vh)),
+    };
   }
 
   if (kind === "select") {
@@ -873,10 +1172,11 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
     }
     await scrollControlIntoView(el);
     const lbl = shortLabel(el);
-    const narration = lbl ? `Selecting in "${lbl}"` : "Selecting option";
+    const narration = explicitIntent() || (lbl ? `Choosing ${lbl}` : "Selecting option");
     if (showVisual) {
       await window.__useuiStage.animateClick(plainRect(el), `${narration}${stepSuffix}`, {
         tag: visualOpts?.tag || "UseUI",
+        accent: visualOpts?.accent,
       });
     }
     const wantVal = step.value !== undefined ? String(step.value) : null;
@@ -902,9 +1202,12 @@ async function executeDomStepInPage(step, snapshotId, visualOpts) {
     const target = step.ref || step.selector ? resolveTarget().el : (document.activeElement || document.body);
     if (!target) return { ok: false, error: { code: "stale_ref", message: "Target element unavailable" } };
     const key = String(step.key || "Enter");
-    const narration = `Pressing ${key}`;
+    const narration = explicitIntent() || (key === "Escape" ? "Closing with Escape" : `Pressing ${key}`);
     if (showVisual) {
-      window.__useuiStage.setStatus(`${narration}${stepSuffix}`, "active", { tag: visualOpts?.tag || "UseUI" });
+      window.__useuiStage.setStatus(`${narration}${stepSuffix}`, "active", {
+        tag: visualOpts?.tag || "UseUI",
+        accent: visualOpts?.accent,
+      });
     }
     const init = { key, bubbles: true, cancelable: true };
     target.dispatchEvent(new KeyboardEvent("keydown", init));
@@ -1005,9 +1308,16 @@ async function runWaitStep(tabId, step, defaultTimeoutMs = 10000) {
   throw bridgeError("timeout", `waitFor timed out (${step.urlContains || step.textContains || step.selector || "condition"})`);
 }
 
-async function dispatchAction(action, params) {
+async function dispatchAction(action, params, timeoutMs = 15000) {
+  await prefsReady;
   const allowVisual = params.visual !== false && visualEnabled;
-  const tag = params.groupLabel ? `UseUI · ${String(params.groupLabel).trim().slice(0, 18)}` : "UseUI";
+  const session = sessionFromParams(params);
+  const tag = params.groupLabel
+    ? `${session.label} · ${String(params.groupLabel).trim().slice(0, 16)}`
+    : session.label;
+  const accent = session.accent;
+  // Single authoritative request deadline derived from the caller's budget.
+  const requestDeadline = Date.now() + Math.max(1000, timeoutMs - 400);
 
   switch (action) {
     case "ping": {
@@ -1018,10 +1328,33 @@ async function dispatchAction(action, params) {
         browser,
         extensionVersion: EXTENSION_VERSION,
         tabCount: tabs.length,
-        agentTabCount: agentTabIds.size,
+        agentTabCount: agentTabMeta.size,
         paused,
         visualEnabled,
+        dedicatedWindowEnabled,
+        ...(lastCaptureError ? { lastCaptureError } : {}),
       };
+    }
+
+    case "setPreferences": {
+      if (typeof params.dedicatedWindow === "boolean") {
+        dedicatedWindowEnabled = params.dedicatedWindow;
+      }
+      if (typeof params.visualEnabled === "boolean") {
+        visualEnabled = params.visualEnabled;
+      }
+      savePrefs();
+      return { dedicatedWindowEnabled, visualEnabled };
+    }
+
+    case "focusTab": {
+      if (typeof params.tabId !== "number") {
+        throw bridgeError("invalid_request", "focusTab requires numeric tabId");
+      }
+      const tab = await chrome.tabs.get(params.tabId);
+      await chrome.windows.update(tab.windowId, { focused: true });
+      await chrome.tabs.update(tab.id, { active: true });
+      return { focused: true, tabId: tab.id, windowId: tab.windowId };
     }
 
     case "listTabs": {
@@ -1032,7 +1365,8 @@ async function dispatchAction(action, params) {
           windowId: t.windowId,
           active: Boolean(t.active),
           groupId: typeof t.groupId === "number" && t.groupId >= 0 ? t.groupId : null,
-          managedByUseUI: agentTabIds.has(t.id),
+          managedByUseUI: agentTabMeta.has(t.id),
+          sessionLabel: agentTabMeta.get(t.id)?.label || null,
           title: t.title || "",
           url: t.url || "",
           status: t.status || "complete",
@@ -1046,24 +1380,35 @@ async function dispatchAction(action, params) {
       if (!isScriptableUrl(url)) {
         throw bridgeError("invalid_request", "openTab requires an http:// or https:// url");
       }
-      await waitIfPaused(Date.now() + (params.timeoutMs ?? 15000));
+      await waitIfPaused(requestDeadline);
       const actEntry = recordActivity(`Opening ${hostFromUrl(url) || url}`, { inFlight: true });
       const active = Boolean(params.active);
-      const tab = await chrome.tabs.create({ url, active });
-      agentTabIds.add(tab.id);
+      const tab = await openAgentTab(url, active, session);
+      agentTabMeta.set(tab.id, { sessionId: session.id, label: session.label, accent: session.accent });
       const group = await addTabToSessionGroup(tab, {
+        session,
         groupLabel: params.groupLabel,
         groupColor: params.groupColor,
         collapsed: false,
       });
       const settleMs = params.settleMs ?? 350;
-      const loaded = await waitForTabComplete(tab.id, params.timeoutMs ?? 15000, settleMs);
+      const loaded = await waitForTabComplete(tab.id, remainingMs(requestDeadline, 15000), settleMs);
       if (allowVisual && loaded.active) {
-        await showTabStageStatus(loaded, `Opened ${hostFromUrl(loaded.url || url) || "page"}`, "active", { tag });
+        await showTabStageStatus(loaded, params.intent || `Opened ${hostFromUrl(loaded.url || url) || "page"}`, "active", { tag, accent });
       }
       finishActivity(actEntry, true, `Opened ${loaded.title || hostFromUrl(url) || "tab"}`);
+      const previewFrame = allowVisual && loaded.active ? await captureActiveTabPreview(loaded) : null;
+      const winBounds = loaded.active ? await getTabWindowBounds(loaded) : undefined;
+      const baseMeta = {
+        tabId: tab.id,
+        tabActive: Boolean(loaded.active),
+        dedicatedWindow: dedicatedWindowEnabled,
+        ...(winBounds ? { windowBounds: winBounds } : {}),
+        actionKind: "openTab",
+        narration: `Opened ${loaded.title || hostFromUrl(loaded.url || url) || "tab"}`,
+      };
       if (params.returnSnapshot || params.includeText) {
-        await waitForPageHydration(tab.id, 2000);
+        await waitForPageHydration(tab.id, remainingMs(requestDeadline, 2000));
         const snap = await runSnapshot(tab.id, {
           interactiveOnly: params.interactiveOnly !== false,
           includeText: Boolean(params.includeText),
@@ -1078,6 +1423,8 @@ async function dispatchAction(action, params) {
           active: Boolean(loaded.active),
           ...(group ? { groupId: group.groupId, groupTitle: group.title } : {}),
           snapshot: snap,
+          ...(previewFrame ? { _previewFrame: previewFrame } : {}),
+          _visualMeta: { ...baseMeta, snippet: excerptFromText(snap.text) },
         };
       }
       return {
@@ -1087,19 +1434,21 @@ async function dispatchAction(action, params) {
         ...(group ? { groupId: group.groupId, groupTitle: group.title } : {}),
         url: loaded.url || url,
         title: loaded.title || "",
+        ...(previewFrame ? { _previewFrame: previewFrame } : {}),
+        _visualMeta: baseMeta,
       };
     }
 
     case "navigate": {
-      await waitIfPaused(Date.now() + (params.timeoutMs ?? 15000));
+      await waitIfPaused(requestDeadline);
       const tab = await resolveTab(params.tabId);
       const history = params.history;
-      const navLabel = history
+      const navLabel = params.intent || (history
         ? `Navigating ${history}`
-        : `Navigating to ${hostFromUrl(params.url) || params.url}`;
+        : `Navigating to ${hostFromUrl(params.url) || params.url}`);
       const actEntry = recordActivity(navLabel, { inFlight: true, tabId: tab.id });
       if (allowVisual) {
-        await showTabStageStatus(tab, navLabel, "active", { tag });
+        await showTabStageStatus(tab, navLabel, "active", { tag, accent });
       }
       if (history === "back") {
         try {
@@ -1142,13 +1491,23 @@ async function dispatchAction(action, params) {
         throw bridgeError("invalid_request", "navigate requires url or history ('back'|'forward'|'reload')");
       }
       await sleep(150);
-      const loaded = await waitForTabComplete(tab.id, params.timeoutMs ?? 15000, params.settleMs ?? 350);
+      const loaded = await waitForTabComplete(tab.id, remainingMs(requestDeadline, 15000), params.settleMs ?? 350);
       if (allowVisual && loaded.active) {
-        await showTabStageStatus(loaded, `Loaded ${loaded.title || hostFromUrl(loaded.url) || "page"}`, "active", { tag });
+        await showTabStageStatus(loaded, `Loaded ${loaded.title || hostFromUrl(loaded.url) || "page"}`, "active", { tag, accent });
       }
       finishActivity(actEntry, true, `Loaded ${loaded.title || hostFromUrl(loaded.url) || "page"}`);
+      const previewFrame = allowVisual && loaded.active ? await captureActiveTabPreview(loaded) : null;
+      const winBounds = loaded.active ? await getTabWindowBounds(loaded) : undefined;
+      const visualMeta = {
+        tabId: tab.id,
+        tabActive: Boolean(loaded.active),
+        dedicatedWindow: dedicatedWindowEnabled,
+        ...(winBounds ? { windowBounds: winBounds } : {}),
+        actionKind: "navigate",
+        narration: `Loaded ${loaded.title || hostFromUrl(loaded.url) || "page"}`,
+      };
       if (params.returnSnapshot !== false || params.includeText) {
-        await waitForPageHydration(tab.id, 1800);
+        await waitForPageHydration(tab.id, remainingMs(requestDeadline, 1800));
         const snap = await runSnapshot(tab.id, {
           interactiveOnly: params.interactiveOnly !== false,
           includeText: Boolean(params.includeText),
@@ -1157,9 +1516,24 @@ async function dispatchAction(action, params) {
           maxChars: params.maxChars,
           maxElements: params.maxElements,
         });
-        return { tabId: tab.id, windowId: loaded.windowId, snapshot: snap };
+        return {
+          tabId: tab.id,
+          windowId: loaded.windowId,
+          active: Boolean(loaded.active),
+          snapshot: snap,
+          ...(previewFrame ? { _previewFrame: previewFrame } : {}),
+          _visualMeta: { ...visualMeta, snippet: excerptFromText(snap.text) },
+        };
       }
-      return { tabId: tab.id, windowId: loaded.windowId, url: loaded.url || "", title: loaded.title || "" };
+      return {
+        tabId: tab.id,
+        windowId: loaded.windowId,
+        active: Boolean(loaded.active),
+        url: loaded.url || "",
+        title: loaded.title || "",
+        ...(previewFrame ? { _previewFrame: previewFrame } : {}),
+        _visualMeta: visualMeta,
+      };
     }
 
     case "snapshot": {
@@ -1169,7 +1543,7 @@ async function dispatchAction(action, params) {
         tabId: tab.id,
       });
       if (allowVisual && tab.active) {
-        await showTabStageStatus(tab, "Inspecting page…", "active", { tag, idleMs: 1800 });
+        await showTabStageStatus(tab, params.intent || "Reading page…", "active", { tag, accent });
       }
       const snap = await runSnapshot(tab.id, {
         interactiveOnly: params.interactiveOnly !== false,
@@ -1179,8 +1553,25 @@ async function dispatchAction(action, params) {
         maxChars: params.maxChars,
         maxElements: params.maxElements,
       });
+      if (allowVisual && tab.active) {
+        await showTabStageStatus(tab, "Thinking…", "active", { tag, accent });
+      }
       finishActivity(actEntry, true, `Inspected ${snap.title || hostFromUrl(snap.url) || "page"}`);
-      return { snapshot: snap };
+      const previewFrame = allowVisual && tab.active ? await captureActiveTabPreview(tab) : null;
+      const winBounds = tab.active ? await getTabWindowBounds(tab) : undefined;
+      return {
+        snapshot: snap,
+        ...(previewFrame ? { _previewFrame: previewFrame } : {}),
+        _visualMeta: {
+          tabId: tab.id,
+          tabActive: Boolean(tab.active),
+          dedicatedWindow: dedicatedWindowEnabled,
+          ...(winBounds ? { windowBounds: winBounds } : {}),
+          actionKind: "snapshot",
+          narration: `Inspected ${snap.title || hostFromUrl(snap.url) || "page"}`,
+          snippet: excerptFromText(snap.text),
+        },
+      };
     }
 
     case "act": {
@@ -1192,7 +1583,6 @@ async function dispatchAction(action, params) {
       if (steps.length === 0 || steps.length > 16) {
         throw bridgeError("invalid_request", "act requires 1 to 16 steps");
       }
-      const deadline = Date.now() + (params.timeoutMs ?? 20000);
       const actEntry = recordActivity(`Running ${steps.length} step${steps.length > 1 ? "s" : ""}…`, {
         inFlight: true,
         tabId: tab.id,
@@ -1200,23 +1590,30 @@ async function dispatchAction(action, params) {
 
       // Lazily inject Shadow DOM stage if tab is currently active and visual feedback is enabled.
       const stageReady = allowVisual && tab.active ? await ensureStageInjected(tab.id) : false;
+      if (stageReady) {
+        const initialPrompt = params.intent || steps[0]?.intent || null;
+        if (initialPrompt) {
+          await showTabStageStatus(tab, initialPrompt, "active", { tag, accent });
+        }
+      }
 
       const receipts = [];
       let lastNarration = null;
+      let lastVisual = null;
       for (let i = 0; i < steps.length; i++) {
-        await waitIfPaused(deadline);
+        await waitIfPaused(requestDeadline);
         const step = steps[i];
         const stepId = step.id || `step-${i + 1}`;
         if (step.kind === "waitFor") {
           if (stageReady) {
-            const waitDesc = step.urlContains
+            const waitDesc = step.intent || params.intent || (step.urlContains
               ? `Waiting for ${step.urlContains}…`
               : step.textContains
                 ? `Waiting for "${step.textContains.slice(0, 24)}"…`
-                : "Waiting…";
-            await showTabStageStatus(tab, waitDesc, "active", { tag });
+                : "Waiting…");
+            await showTabStageStatus(tab, waitDesc, "active", { tag, accent });
           }
-          const waitRes = await runWaitStep(tab.id, step);
+          const waitRes = await runWaitStep(tab.id, step, remainingMs(requestDeadline, 10000));
           receipts.push({ id: stepId, kind: "waitFor", ok: true, ...(waitRes.url ? { url: waitRes.url } : {}) });
           continue;
         }
@@ -1237,6 +1634,8 @@ async function dispatchAction(action, params) {
               stepIndex: i,
               totalSteps: steps.length,
               tag,
+              accent,
+              intent: step.intent || params.intent,
             },
           ],
         });
@@ -1247,6 +1646,21 @@ async function dispatchAction(action, params) {
           throw bridgeError(err.code, `Step ${stepId} (${step.kind}) failed: ${err.message}`);
         }
         if (outcome.narration) lastNarration = outcome.narration;
+        if (typeof outcome.nx === "number" && typeof outcome.ny === "number") {
+          lastVisual = {
+            nx: outcome.nx,
+            ny: outcome.ny,
+            actionKind: outcome.actionKind || step.kind,
+            scrollDirection: outcome.scrollDirection,
+          };
+        } else if (outcome.actionKind === "scroll") {
+          lastVisual = {
+            nx: 0.5,
+            ny: 0.5,
+            actionKind: "scroll",
+            scrollDirection: outcome.scrollDirection || "down",
+          };
+        }
         receipts.push({ id: stepId, kind: step.kind, ok: true });
         if (step.kind === "click" && i + 1 < steps.length && steps[i + 1].kind !== "waitFor") {
           await sleep(120);
@@ -1254,11 +1668,27 @@ async function dispatchAction(action, params) {
       }
       const settleMs = params.settleMs ?? 250;
       await sleep(100);
-      const loaded = await waitForTabComplete(tab.id, 10000, settleMs);
-      finishActivity(actEntry, true, lastNarration || `Completed ${steps.length} step${steps.length > 1 ? "s" : ""}`);
+      const loaded = await waitForTabComplete(tab.id, remainingMs(requestDeadline, 10000), settleMs);
+      const finalNarration = lastNarration || `Completed ${steps.length} step${steps.length > 1 ? "s" : ""}`;
+      finishActivity(actEntry, true, finalNarration);
+      // If a step navigated to a new page, re-mount the stage immediately so the cursor stays alive in Thinking mode.
+      if (allowVisual && loaded.active && isScriptableUrl(loaded.url)) {
+        const hadStage = await chrome.scripting
+          .executeScript({
+            target: { tabId: loaded.id },
+            func: () => Boolean(window.__useuiStage && window.__useuiStage.version === "1.7.0"),
+          })
+          .then((r) => r?.[0]?.result === true)
+          .catch(() => false);
+        if (!hadStage) {
+          await showTabStageStatus(loaded, "Thinking…", "active", { tag, accent });
+        }
+      }
+      const previewFrame = allowVisual && loaded.active ? await captureActiveTabPreview(loaded) : null;
+      const winBounds = loaded.active ? await getTabWindowBounds(loaded) : undefined;
       let snapshot;
       if (params.returnSnapshot !== false || params.includeText) {
-        await waitForPageHydration(tab.id, 1500);
+        await waitForPageHydration(tab.id, remainingMs(requestDeadline, 1500));
         snapshot = await runSnapshot(tab.id, {
           interactiveOnly: params.interactiveOnly !== false,
           includeText: Boolean(params.includeText),
@@ -1271,10 +1701,23 @@ async function dispatchAction(action, params) {
       return {
         tabId: tab.id,
         windowId: loaded.windowId,
+        active: Boolean(loaded.active),
         url: loaded.url || "",
         title: loaded.title || "",
         steps: receipts,
         ...(snapshot ? { snapshot } : {}),
+        ...(previewFrame ? { _previewFrame: previewFrame } : {}),
+        _visualMeta: {
+          tabId: tab.id,
+          tabActive: Boolean(loaded.active),
+          dedicatedWindow: dedicatedWindowEnabled,
+          ...(winBounds ? { windowBounds: winBounds } : {}),
+          narration: finalNarration,
+          actionKind: lastVisual?.actionKind || "act",
+          ...(lastVisual?.scrollDirection ? { scrollDirection: lastVisual.scrollDirection } : {}),
+          snippet: excerptFromText(snapshot?.text),
+          ...(lastVisual ? { nx: lastVisual.nx, ny: lastVisual.ny } : {}),
+        },
       };
     }
 
@@ -1292,18 +1735,22 @@ async function dispatchAction(action, params) {
       const maxCharsPerPage = Math.min(Math.max(Number(params.maxCharsPerPage) || 5000, 300), 16000);
       const includeLinks = Boolean(params.includeLinks);
       const settleMs = params.settleMs ?? 400;
-      const concurrency = Math.min(Math.max(Number(params.concurrency) || 3, 1), 6);
-      const batchColor = normalizeGroupColor(params.groupColor);
-      const baseTitle = params.groupLabel ? `UseUI · ${String(params.groupLabel).trim().slice(0, 16)}` : "UseUI · Reading";
+      const concurrency = Math.min(Math.max(Number(params.concurrency) || 3, 1), MAX_GLOBAL_BATCH_WORKERS);
+      const batchColor = normalizeGroupColor(params.groupColor || session.color);
+      const baseTitle = params.groupLabel
+        ? `${session.label} · ${String(params.groupLabel).trim().slice(0, 14)}`
+        : `${session.label} · Reading`;
 
       // Pin all worker tabs for this batch into one target window so chrome.tabs.group
       // always groups them into a single collapsed chip cleanly.
-      let targetWindowId;
-      try {
-        const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-        targetWindowId = win?.id;
-      } catch {
-        targetWindowId = undefined;
+      let targetWindowId = dedicatedWindowEnabled ? await resolveDedicatedWindowId(session.id) : undefined;
+      if (typeof targetWindowId !== "number") {
+        try {
+          const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+          targetWindowId = win?.id;
+        } catch {
+          targetWindowId = undefined;
+        }
       }
 
       const actEntry = recordActivity(`Reading ${urls.length} page${urls.length > 1 ? "s" : ""}…`, { inFlight: true });
@@ -1339,19 +1786,28 @@ async function dispatchAction(action, params) {
 
       async function worker() {
         while (cursor < urls.length) {
-          await waitIfPaused(Date.now() + (params.timeoutMs ?? 25000));
           const idx = cursor++;
           const targetUrl = urls[idx];
           const started = Date.now();
+          if (Date.now() >= requestDeadline) {
+            results[idx] = { ok: false, url: targetUrl, error: "Request budget exceeded", elapsedMs: 0 };
+            remaining = Math.max(0, remaining - 1);
+            continue;
+          }
+          await waitIfPaused(requestDeadline);
+          await acquireBatchSlot(requestDeadline);
           let createdTab = null;
           try {
+            if (Date.now() >= requestDeadline) {
+              throw bridgeError("timeout", "Request budget exceeded");
+            }
             const createOpts = { url: targetUrl, active: false };
             if (typeof targetWindowId === "number") createOpts.windowId = targetWindowId;
             createdTab = await chrome.tabs.create(createOpts);
-            agentTabIds.add(createdTab.id);
+            agentTabMeta.set(createdTab.id, { sessionId: session.id, label: session.label, accent: session.accent });
             await attachToCollapsedBatchGroup(createdTab.id, createdTab.windowId);
-            await waitForTabComplete(createdTab.id, params.timeoutMs ?? 15000, settleMs);
-            await waitForPageHydration(createdTab.id, 2500);
+            await waitForTabComplete(createdTab.id, remainingMs(requestDeadline, 12000), settleMs);
+            await waitForPageHydration(createdTab.id, remainingMs(requestDeadline, 2000));
             const snap = await runSnapshot(createdTab.id, {
               interactiveOnly: true,
               includeText: true,
@@ -1377,9 +1833,10 @@ async function dispatchAction(action, params) {
               elapsedMs: Date.now() - started,
             };
           } finally {
+            releaseBatchSlot();
             remaining = Math.max(0, remaining - 1);
             if (closeAfter && createdTab?.id !== undefined) {
-              agentTabIds.delete(createdTab.id);
+              agentTabMeta.delete(createdTab.id);
               try {
                 await chrome.tabs.remove(createdTab.id);
               } catch {
@@ -1395,10 +1852,24 @@ async function dispatchAction(action, params) {
 
       await Promise.all(Array.from({ length: Math.min(concurrency, urls.length) }, () => worker()));
       const okCount = results.filter((r) => r?.ok).length;
-      finishActivity(actEntry, okCount > 0, `Read ${okCount}/${urls.length} pages`);
+      const narration = `Read ${okCount}/${urls.length} pages`;
+      finishActivity(actEntry, okCount > 0, narration);
+      const pageSummaries = results.map((r, i) => ({
+        url: r?.finalUrl || r?.url || urls[i],
+        title: r?.title || hostFromUrl(urls[i]) || urls[i],
+        ok: Boolean(r?.ok),
+        elapsedMs: r?.elapsedMs ?? 0,
+      }));
       return {
         pages: results,
         ...(batchGroupId !== null && !closeAfter ? { groupId: batchGroupId } : {}),
+        _visualMeta: {
+          tabActive: false,
+          dedicatedWindow: dedicatedWindowEnabled,
+          actionKind: "batchRead",
+          narration,
+          pages: pageSummaries,
+        },
       };
     }
 
@@ -1406,10 +1877,49 @@ async function dispatchAction(action, params) {
       if (typeof params.tabId !== "number") {
         throw bridgeError("invalid_request", "closeTab requires numeric tabId");
       }
-      agentTabIds.delete(params.tabId);
+      agentTabMeta.delete(params.tabId);
       await chrome.tabs.remove(params.tabId);
       recordActivity(`Closed tab ${params.tabId}`, { ok: true });
       return { closed: true, tabId: params.tabId };
+    }
+
+    case "startSession": {
+      if (!allowVisual) return { started: false };
+      const label = typeof params.label === "string" && params.label.trim() ? params.label.trim() : "Thinking…";
+      const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const targetTab = activeTabs.find((t) => t.id && isScriptableUrl(t.url));
+      if (targetTab) {
+        await showTabStageStatus(targetTab, label, "active", { tag, accent });
+      }
+      return { started: Boolean(targetTab) };
+    }
+
+    case "completeSession": {
+      const summary = typeof params.summary === "string" ? params.summary : "Done";
+      const outcome = typeof params.outcome === "string" ? params.outcome : "completed";
+      const targetSessionId = params._session?.id;
+      const activeTabs = await chrome.tabs.query({ active: true });
+      await Promise.allSettled(
+        activeTabs
+          .filter((t) => {
+            if (!t.id || !isScriptableUrl(t.url)) return false;
+            if (!targetSessionId) return true;
+            const meta = agentTabMeta.get(t.id);
+            return !meta || meta.sessionId === targetSessionId;
+          })
+          .map(async (t) => {
+            await chrome.scripting.executeScript({
+              target: { tabId: t.id },
+              func: (sum, out) => {
+                if (window.__useuiStage && typeof window.__useuiStage.complete === "function") {
+                  window.__useuiStage.complete(sum, out);
+                }
+              },
+              args: [summary, outcome],
+            });
+          })
+      );
+      return { completed: true };
     }
 
     default:
@@ -1418,14 +1928,20 @@ async function dispatchAction(action, params) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  agentTabIds.delete(tabId);
+  agentTabMeta.delete(tabId);
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  for (const [sid, wid] of dedicatedWindowsBySession.entries()) {
+    if (wid === windowId) dedicatedWindowsBySession.delete(sid);
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "cua_bridge_status") {
     (async () => {
       const liveTabs = [];
-      for (const tid of Array.from(agentTabIds)) {
+      for (const [tid, meta] of Array.from(agentTabMeta.entries())) {
         try {
           const t = await chrome.tabs.get(tid);
           liveTabs.push({
@@ -1433,9 +1949,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             title: t.title || "",
             url: t.url || "",
             active: Boolean(t.active),
+            sessionLabel: meta.label,
+            accent: meta.accent,
           });
         } catch {
-          agentTabIds.delete(tid);
+          agentTabMeta.delete(tid);
         }
       }
       sendResponse({
@@ -1444,11 +1962,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         extensionId: chrome.runtime.id,
         paused,
         visualEnabled,
+        dedicatedWindowEnabled,
         inFlight: inFlightCount,
         agentTabs: liveTabs,
         recentActivity: recentActivity.slice(0, 10),
       });
     })();
+    return true;
+  }
+
+  if (message?.type === "useui_toggle_dedicated_window") {
+    dedicatedWindowEnabled = !dedicatedWindowEnabled;
+    savePrefs();
+    sendResponse({ ok: true, dedicatedWindowEnabled });
     return true;
   }
 
@@ -1460,6 +1986,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message?.type === "useui_toggle_visual") {
     visualEnabled = !visualEnabled;
+    savePrefs();
     if (!visualEnabled) {
       chrome.tabs.query({ active: true }).then((tabs) => {
         for (const t of tabs) {
@@ -1493,8 +2020,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === "useui_close_agent_tabs") {
-    const ids = Array.from(agentTabIds);
-    agentTabIds.clear();
+    const ids = Array.from(agentTabMeta.keys());
+    agentTabMeta.clear();
     Promise.allSettled(ids.map((id) => chrome.tabs.remove(id))).then(() => {
       sendResponse({ ok: true, closed: ids.length });
     });

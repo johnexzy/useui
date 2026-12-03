@@ -53,7 +53,7 @@ runtime/
 extension/
   chromium/             Manifest V3 Chromium Browser Accelerator extension
 packaging/
-  macos/                `UseUI.app` Info.plist and Setup launcher (`Setup.swift`)
+  macos/                `UseUI.app` Info.plist, Setup window (`Setup.swift`) and its tested client logic (`SetupCore/`)
 scripts/                Runtime build, universal archive, and DMG packaging scripts
 skills/
   useui/                Agent skill instructions bundled with `UseUI.app`

@@ -13,5 +13,7 @@ let package = Package(
         .target(name: "UseUIRuntime", dependencies: [.product(name: "UseUIProtocol", package: "swift")], path: "runtime/Sources/UseUIRuntime"),
         .executableTarget(name: "useui-runtime", dependencies: ["UseUIRuntime", .product(name: "UseUIProtocol", package: "swift")], path: "runtime/Sources/useui-runtime"),
         .testTarget(name: "UseUIRuntimeTests", dependencies: ["UseUIRuntime"], path: "runtime/Tests/UseUIRuntimeTests"),
+        .target(name: "UseUISetupCore", path: "packaging/macos/SetupCore"),
+        .testTarget(name: "UseUISetupCoreTests", dependencies: ["UseUISetupCore"], path: "packaging/macos/SetupCoreTests"),
     ]
 )

@@ -28,7 +28,12 @@ bundle="$stage/$app_name.app"
 executables="$bundle/Contents/MacOS"
 resources="$bundle/Contents/Resources"
 mkdir -p "$executables" "$resources"
-install -m 755 "$native/bin/useui" "$native/bin/useui-runtime" "$executables/"
+install -m 755 "$native/bin/useui" "$executables/"
+# The runtime lives in its own app so macOS grants Accessibility and Screen Recording to
+# "UseUI Agent" once, whichever MCP client starts it.
+agent="$bundle/Contents/Helpers/UseUI Agent.app"
+mkdir -p "$agent/Contents/MacOS" "$agent/Contents/Resources"
+install -m 755 "$native/bin/useui-runtime" "$agent/Contents/MacOS/"
 install -m 644 "$native/LICENSE" "$resources/LICENSE"
 install -m 644 "$native/manifest.json" "$resources/native-manifest.json"
 skill=useui
@@ -53,10 +58,16 @@ install -m 644 "$root/packaging/macos/Info.plist" "$plist"
 /usr/bin/plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 /usr/bin/plutil -insert CFBundleVersion -string "$version" "$plist"
 /usr/bin/plutil -lint "$plist"
+agent_plist="$agent/Contents/Info.plist"
+install -m 644 "$root/packaging/macos/Agent-Info.plist" "$agent_plist"
+/usr/bin/plutil -insert CFBundleShortVersionString -string "$version" "$agent_plist"
+/usr/bin/plutil -insert CFBundleVersion -string "$version" "$agent_plist"
+/usr/bin/plutil -lint "$agent_plist"
+install -m 644 "$resources/AppIcon.icns" "$agent/Contents/Resources/AppIcon.icns"
 
 for architecture in arm64 x86_64; do
   xcrun --sdk macosx swiftc -O -parse-as-library -target "$architecture-apple-macosx13.0" \
-    "$root/packaging/macos/Setup.swift" -o "$temporary/useui-setup-$architecture"
+    "$root/packaging/macos/Setup.swift" "$root"/packaging/macos/SetupCore/*.swift -o "$temporary/useui-setup-$architecture"
 done
 xcrun lipo -create "$temporary/useui-setup-arm64" "$temporary/useui-setup-x86_64" -output "$executables/useui-setup"
 setup_architectures=$(xcrun lipo -archs "$executables/useui-setup")
@@ -66,6 +77,7 @@ case "$setup_architectures" in
     printf '%s\n' "Unexpected setup architectures: $setup_architectures" >&2
     exit 1 ;;
 esac
+codesign --force --sign - --timestamp=none "$agent"
 codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
 

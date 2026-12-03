@@ -1,6 +1,7 @@
 //! MCP adapts public arguments to the same typed client used by Rust callers.
 pub mod browser_bridge;
 mod compact;
+pub mod sessions;
 pub mod telemetry;
 use browser_bridge::BrowserBridgeClient;
 use rmcp::{
@@ -13,12 +14,13 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sessions::SessionIdentity;
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use telemetry::TelemetryClient;
 use tokio_util::sync::CancellationToken;
@@ -81,6 +83,9 @@ pub struct ObserveArgs {
     pub query: Option<String>,
     #[serde(default)]
     pub include_values: bool,
+    /// Optional short human-readable prompt shown on the live agent cursor (e.g. "Reading checkout summary").
+    #[schemars(length(min = 1, max = 96))]
+    pub intent: Option<String>,
     #[serde(default = "default_budget")]
     #[schemars(range(min = 1, max = 60000))]
     pub budget_ms: u32,
@@ -97,6 +102,9 @@ pub struct ActArgs {
     #[serde(default)]
     pub foreground: bool,
     pub observe_after: Option<ObserveAfter>,
+    /// Optional short human-readable prompt shown on the live agent cursor (e.g. "Closing the modal", "Clicking the checkout button").
+    #[schemars(length(min = 1, max = 96))]
+    pub intent: Option<String>,
     #[serde(default = "default_budget")]
     #[schemars(range(min = 1, max = 60000))]
     pub budget_ms: u32,
@@ -111,6 +119,9 @@ pub struct WaitArgs {
     #[serde(default)]
     pub include_values: bool,
     pub scope: Option<ObserveScope>,
+    /// Optional short human-readable prompt shown on the live agent cursor while waiting.
+    #[schemars(length(min = 1, max = 96))]
+    pub intent: Option<String>,
     #[serde(default = "default_budget")]
     #[schemars(range(min = 1, max = 60000))]
     pub budget_ms: u32,
@@ -208,6 +219,9 @@ pub struct BrowserStep {
     pub text_contains: Option<String>,
     pub ms: Option<u32>,
     pub timeout_ms: Option<u32>,
+    /// Optional short human-readable prompt shown on the live agent cursor for this step (e.g. "Closing the modal", "Clicking the checkout button").
+    #[schemars(length(min = 1, max = 96))]
+    pub intent: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -246,9 +260,116 @@ pub struct BrowserArgs {
     #[schemars(length(min = 1, max = 16))]
     pub group_color: Option<String>,
     pub visual: Option<bool>,
+    /// Optional short human-readable prompt shown on the live agent cursor (e.g. "Closing the modal", "Clicking the checkout button").
+    #[schemars(length(min = 1, max = 96))]
+    pub intent: Option<String>,
     #[serde(default = "default_budget")]
     #[schemars(range(min = 1, max = 60000))]
     pub budget_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionAction {
+    Start,
+    Complete,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskOutcome {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+impl TaskOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn default_label(self) -> &'static str {
+        match self {
+            Self::Completed => "Session complete",
+            Self::Cancelled => "Task cancelled",
+            Self::Failed => "Task failed",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionArgs {
+    pub action: SessionAction,
+    #[schemars(length(min = 1, max = 64))]
+    pub label: Option<String>,
+    #[schemars(length(min = 1, max = 140))]
+    pub summary: Option<String>,
+    pub outcome: Option<TaskOutcome>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TaskState {
+    active: bool,
+    task_label: Option<String>,
+    outcome: Option<TaskOutcome>,
+    summary: Option<String>,
+    started_unix_ms: Option<u64>,
+    completed_unix_ms: Option<u64>,
+}
+
+impl TaskState {
+    fn state_name(&self) -> &'static str {
+        if self.active {
+            "active"
+        } else if let Some(outcome) = self.outcome {
+            outcome.as_str()
+        } else {
+            "idle"
+        }
+    }
+
+    fn mark_active(&mut self, now_ms: u64, label: Option<String>) {
+        if !self.active {
+            self.active = true;
+            self.started_unix_ms = Some(now_ms);
+            self.completed_unix_ms = None;
+            self.outcome = None;
+            self.summary = None;
+        }
+        if let Some(lbl) = label {
+            self.task_label = Some(lbl);
+        }
+    }
+
+    fn mark_complete(&mut self, now_ms: u64, outcome: TaskOutcome, summary: Option<String>) {
+        self.active = false;
+        self.outcome = Some(outcome);
+        self.summary = summary;
+        self.completed_unix_ms = Some(now_ms);
+        if self.started_unix_ms.is_none() {
+            self.started_unix_ms = Some(now_ms);
+        }
+    }
+
+    fn elapsed_ms(&self) -> Option<u64> {
+        match (self.started_unix_ms, self.completed_unix_ms) {
+            (Some(start), Some(end)) => Some(end.saturating_sub(start)),
+            _ => None,
+        }
+    }
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[derive(Clone)]
@@ -256,6 +377,8 @@ pub struct Host {
     client: Arc<Client>,
     browser_bridge: BrowserBridgeClient,
     telemetry: TelemetryClient,
+    session: SessionIdentity,
+    task: Arc<Mutex<TaskState>>,
     disconnected: CancellationToken,
     trace_count: Arc<AtomicUsize>,
     admission: Arc<tokio::sync::Semaphore>,
@@ -345,7 +468,12 @@ fn native_receipt(response: Response, is_error: bool) -> Result<CallToolResult, 
 #[tool_router]
 impl Host {
     pub fn new(client: Arc<Client>, disconnected: CancellationToken) -> Self {
-        Self::with_telemetry(client, disconnected, TelemetryClient::disabled())
+        Self::with_session(
+            client,
+            disconnected,
+            TelemetryClient::disabled(),
+            SessionIdentity::for_slot(format!("sess-{}", std::process::id()), 0, None),
+        )
     }
 
     pub fn with_telemetry(
@@ -353,10 +481,26 @@ impl Host {
         disconnected: CancellationToken,
         telemetry: TelemetryClient,
     ) -> Self {
+        Self::with_session(
+            client,
+            disconnected,
+            telemetry,
+            SessionIdentity::for_slot(format!("sess-{}", std::process::id()), 0, None),
+        )
+    }
+
+    pub fn with_session(
+        client: Arc<Client>,
+        disconnected: CancellationToken,
+        telemetry: TelemetryClient,
+        session: SessionIdentity,
+    ) -> Self {
         Self {
             client,
             browser_bridge: BrowserBridgeClient::new(),
             telemetry,
+            session,
+            task: Arc::new(Mutex::new(TaskState::default())),
             disconnected,
             trace_count: Arc::new(AtomicUsize::new(0)),
             admission: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -397,6 +541,18 @@ impl Host {
             RequestBody::Clipboard(_) => "clipboard",
             _ => unreachable!("only public operations are routed"),
         };
+        if matches!(
+            &body,
+            RequestBody::Observe(_)
+                | RequestBody::Act(_)
+                | RequestBody::WaitFor(_)
+                | RequestBody::Open(_)
+        ) {
+            self.task
+                .lock()
+                .expect("task state mutex")
+                .mark_active(unix_now_ms(), None);
+        }
         let token = self.disconnected.child_token();
         if context.ct.is_cancelled() {
             token.cancel();
@@ -528,6 +684,19 @@ impl Host {
         Parameters(args): Parameters<ObserveArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(intent) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.telemetry.emit_native_intent(
+                args.target.pid,
+                args.target.window_id,
+                "observe",
+                intent,
+            );
+        }
         self.execute(
             RequestBody::Observe(ObserveRequest {
                 target: args.target,
@@ -550,13 +719,26 @@ impl Host {
     }
 
     #[tool(
-        description = "Run 1-16 ordered typed actions and predicate waits within one budget. Background mode supports setValue, typeText (selection replacement), press, confirm (AXConfirm), showMenu (AXShowMenu), cancel (AXCancel), invokeMenu (native AXMenuBar path), setWindowFrame (background AX move/resize), windowAction (minimize or close via AX), scroll (AXScrollArea), and scrollToVisible on live references. Foreground mode (requires operator foregroundAllowed grant and foreground: true) supports click, doubleClick, rightClick, hover, drag, scrollWheel (coordinate wheel scroll), focusWindow (persistently raise & focus target), key, hotkey (arbitrary key + command/control/option/shift modifiers), and typeKeys (focused Unicode text input). Stops at the first failed requirement. Optional feedback returns requested control updates tied to the base observation. Optional observeAfter captures and registers a fresh post-action observation (with scope, interactiveOnly, query, includeValues, includeOcr, or includeScreenshot) in the same round-trip so act + expect + observe completes in one call. No rollback or automatic replay."
+        description = "Run 1-16 ordered typed actions and predicate waits within one budget. Background mode supports setValue, typeText (selection replacement), press, confirm (AXConfirm), showMenu (AXShowMenu), cancel (AXCancel), invokeMenu (native AXMenuBar path), setWindowFrame (background AX move/resize), windowAction (minimize or close via AX), scroll (AXScrollArea), and scrollToVisible on live references. Foreground mode (requires operator foregroundAllowed grant and foreground: true) supports click, doubleClick, rightClick, hover, drag, scrollWheel (coordinate wheel scroll), focusWindow (persistently raise & focus target), key, hotkey (arbitrary key + command/control/option/shift modifiers), and typeKeys (focused Unicode text input). Optional intent displays a natural-language action prompt right on the live cursor (e.g. 'Closing the modal', 'Clicking the checkout button'). Stops at the first failed requirement. Optional feedback returns requested control updates tied to the base observation. Optional observeAfter captures and registers a fresh post-action observation (with scope, interactiveOnly, query, includeValues, includeOcr, or includeScreenshot) in the same round-trip so act + expect + observe completes in one call. No rollback or automatic replay."
     )]
     async fn act(
         &self,
         Parameters(args): Parameters<ActArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(intent) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.telemetry.emit_native_intent(
+                args.target.pid,
+                args.target.window_id,
+                "act",
+                intent,
+            );
+        }
         self.execute(
             RequestBody::Act(ActRequest {
                 grant_id: String::new(),
@@ -575,13 +757,26 @@ impl Host {
 
     #[tool(
         name = "waitFor",
-        description = "Wait within one budget for an exact value, valueContains substring, enabled state, element presence/absence (supporting optional role, exact label, labelContains, or identifier), web URL substring (urlContains), visual OCR text substring (ocrContains, including on windows without AX), or disappearance of the exact window identity. Optional includeValues and scope ('window' or 'webArea') control the fresh observation returned on satisfaction. Partial reads cannot prove absence. Window disappearance returns timestamped evidence without creating a replacement target."
+        description = "Wait within one budget for an exact value, valueContains substring, enabled state, element presence/absence (supporting optional role, exact label, labelContains, or identifier), web URL substring (urlContains), visual OCR text substring (ocrContains, including on windows without AX), or disappearance of the exact window identity. Optional includeValues and scope ('window' or 'webArea') control the fresh observation returned on satisfaction. Optional intent displays a natural-language waiting prompt on the live cursor. Partial reads cannot prove absence. Window disappearance returns timestamped evidence without creating a replacement target."
     )]
     async fn wait_for(
         &self,
         Parameters(args): Parameters<WaitArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(intent) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.telemetry.emit_native_intent(
+                args.target.pid,
+                args.target.window_id,
+                "waitFor",
+                intent,
+            );
+        }
         self.execute(
             RequestBody::WaitFor(WaitRequest {
                 observation_id: args.observation_id,
@@ -738,11 +933,64 @@ impl Host {
         if let Some(v) = args.visual {
             params.insert("visual".into(), json!(v));
         }
+        if let Some(v) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            params.insert("intent".into(), json!(v));
+        }
+        // Attach deterministic multi-agent session metadata so concurrent MCP hosts
+        // get distinct Chrome tab groups, dedicated windows, and cursor accent colors.
+        params.insert(
+            "_session".into(),
+            json!({
+                "id": self.session.id,
+                "slot": self.session.slot,
+                "label": self.session.label,
+                "color": self.session.chrome_color,
+                "accent": self.session.accent_hex,
+            }),
+        );
 
         let summary_label = telemetry::describe_browser_call(action_name, &params);
+        let req_url = params.get("url").and_then(Value::as_str).map(str::to_owned);
+        let req_tab_id = params.get("tabId").and_then(Value::as_i64);
+        let req_batch_pages: Option<Value> =
+            params.get("urls").and_then(Value::as_array).map(|urls| {
+                Value::Array(
+                    urls.iter()
+                        .filter_map(Value::as_str)
+                        .map(|u| json!({ "url": u, "title": u, "ok": Value::Null, "elapsedMs": 0 }))
+                        .collect(),
+                )
+            });
+        let req_first_url = req_url.clone().or_else(|| {
+            params
+                .get("urls")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
         if action_name != "listTabs" {
+            self.task
+                .lock()
+                .expect("task state mutex")
+                .mark_active(unix_now_ms(), None);
             self.telemetry
-                .emit_browser("active", &summary_label, Some(action_name));
+                .emit_browser_rich(telemetry::BrowserTelemetry {
+                    phase: "active",
+                    label: &summary_label,
+                    detail: Some(action_name),
+                    url: req_first_url.as_deref(),
+                    tab_id: req_tab_id,
+                    tab_active: params.get("active").and_then(Value::as_bool),
+                    action_kind: Some(action_name),
+                    pages: req_batch_pages.clone(),
+                    ..Default::default()
+                });
         }
 
         let token = self.disconnected.child_token();
@@ -767,13 +1015,105 @@ impl Host {
             )
             .await
         {
-            Ok(data) => {
+            Ok(mut data) => {
+                // Strip internal UI-only preview metadata before returning compact MCP output.
+                let preview_frame = data
+                    .as_object_mut()
+                    .and_then(|o| o.remove("_previewFrame"))
+                    .and_then(|v| v.as_str().map(str::to_owned));
+                let visual_meta = data.as_object_mut().and_then(|o| o.remove("_visualMeta"));
+
                 if action_name != "listTabs" {
-                    let detail = data
+                    let snap = data.get("snapshot");
+                    let title = data
                         .get("title")
                         .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    self.telemetry.emit_browser("done", &summary_label, detail);
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            snap.and_then(|s| s.get("title"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        });
+                    let url = data
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            snap.and_then(|s| s.get("url"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        })
+                        .or(req_first_url.as_deref());
+                    let tab_id = data
+                        .get("tabId")
+                        .and_then(Value::as_i64)
+                        .or_else(|| {
+                            visual_meta
+                                .as_ref()
+                                .and_then(|m| m.get("tabId"))
+                                .and_then(Value::as_i64)
+                        })
+                        .or(req_tab_id);
+                    let tab_active = data.get("active").and_then(Value::as_bool).or_else(|| {
+                        visual_meta
+                            .as_ref()
+                            .and_then(|m| m.get("tabActive"))
+                            .and_then(Value::as_bool)
+                    });
+                    let dedicated_window = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("dedicatedWindow"))
+                        .and_then(Value::as_bool);
+                    let snippet = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("snippet"))
+                        .and_then(Value::as_str);
+                    let pages = visual_meta.as_ref().and_then(|m| m.get("pages")).cloned();
+                    let narration = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("narration"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(&summary_label);
+                    let nx = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("nx"))
+                        .and_then(Value::as_f64);
+                    let ny = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("ny"))
+                        .and_then(Value::as_f64);
+                    let kind = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("actionKind"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(action_name);
+                    let scroll_direction = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("scrollDirection"))
+                        .and_then(Value::as_str);
+                    let window_bounds = visual_meta
+                        .as_ref()
+                        .and_then(|m| m.get("windowBounds"))
+                        .cloned();
+                    self.telemetry
+                        .emit_browser_rich(telemetry::BrowserTelemetry {
+                            phase: "done",
+                            label: narration,
+                            detail: title,
+                            url,
+                            tab_id,
+                            tab_title: title,
+                            tab_active,
+                            dedicated_window,
+                            action_kind: Some(kind),
+                            scroll_direction,
+                            window_bounds,
+                            snippet,
+                            pages,
+                            nx,
+                            ny,
+                            frame_base64: preview_frame.as_deref(),
+                        });
                 }
                 let text = compact::format_browser_result(action_name, &data);
                 let mut result = CallToolResult::structured(json!({
@@ -788,7 +1128,14 @@ impl Host {
             Err(err) => {
                 if action_name != "listTabs" {
                     self.telemetry
-                        .emit_browser("error", &summary_label, Some(err.code));
+                        .emit_browser_rich(telemetry::BrowserTelemetry {
+                            phase: "error",
+                            label: &summary_label,
+                            detail: Some(err.code),
+                            url: req_url.as_deref(),
+                            action_kind: Some(action_name),
+                            ..Default::default()
+                        });
                 }
                 Ok(CallToolResult::structured_error(json!({
                     "version": VERSION,
@@ -799,6 +1146,138 @@ impl Host {
             }
         }
     }
+
+    #[tool(
+        description = "Signal task lifecycle boundaries or query current task state for this UseUI session. Call session(action: 'complete', summary?, outcome?) when finishing a desktop or browser workflow so UseUI plays the closing tick animation, winds down Live View windows cleanly, and resets the Menu Bar while keeping the MCP server warm for future tasks. Optional action 'start' with label names the current task; action 'status' reports session identity, active/completed state, outcome, summary, and timing."
+    )]
+    async fn session(
+        &self,
+        Parameters(args): Parameters<SessionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let now_ms = unix_now_ms();
+        let clean_label = args
+            .label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_summary = args
+            .summary
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let snapshot = {
+            let mut guard = self.task.lock().expect("task state mutex");
+            match args.action {
+                SessionAction::Start => {
+                    guard.mark_active(now_ms, clean_label.clone());
+                    let display = guard.task_label.as_deref().unwrap_or("Thinking…");
+                    self.telemetry.emit_session(
+                        "start",
+                        display,
+                        Some(&self.session.label),
+                        "sessionStart",
+                    );
+                    let bridge = self.browser_bridge.clone();
+                    let label_owned = display.to_string();
+                    let session_payload = json!({
+                        "id": self.session.id,
+                        "slot": self.session.slot,
+                        "label": self.session.label,
+                        "color": self.session.chrome_color,
+                        "accent": self.session.accent_hex,
+                    });
+                    tokio::spawn(async move {
+                        let cancel = CancellationToken::new();
+                        let _ = bridge
+                            .call(
+                                "startSession",
+                                json!({
+                                    "label": label_owned,
+                                    "_session": session_payload,
+                                }),
+                                Duration::from_millis(450),
+                                cancel,
+                            )
+                            .await;
+                    });
+                }
+                SessionAction::Complete => {
+                    let outcome = args.outcome.unwrap_or(TaskOutcome::Completed);
+                    guard.mark_complete(now_ms, outcome, clean_summary.clone());
+                    let display = guard
+                        .summary
+                        .as_deref()
+                        .unwrap_or_else(|| outcome.default_label());
+                    self.telemetry.emit_session(
+                        "complete",
+                        display,
+                        Some(outcome.as_str()),
+                        "sessionComplete",
+                    );
+                    let bridge = self.browser_bridge.clone();
+                    let summary_owned = display.to_string();
+                    let outcome_str = outcome.as_str().to_string();
+                    let session_id = self.session.id.clone();
+                    tokio::spawn(async move {
+                        let cancel = CancellationToken::new();
+                        let _ = bridge
+                            .call(
+                                "completeSession",
+                                json!({
+                                    "summary": summary_owned,
+                                    "outcome": outcome_str,
+                                    "_session": { "id": session_id },
+                                }),
+                                Duration::from_millis(450),
+                                cancel,
+                            )
+                            .await;
+                    });
+                }
+                SessionAction::Status => {}
+            }
+            guard.clone()
+        };
+
+        let state_str = snapshot.state_name();
+        let data = json!({
+            "sessionId": self.session.id,
+            "slot": self.session.slot,
+            "label": self.session.label,
+            "accent": self.session.accent_hex,
+            "state": state_str,
+            "taskLabel": snapshot.task_label,
+            "outcome": snapshot.outcome.map(TaskOutcome::as_str),
+            "summary": snapshot.summary,
+            "startedUnixMs": snapshot.started_unix_ms,
+            "completedUnixMs": snapshot.completed_unix_ms,
+            "elapsedMs": snapshot.elapsed_ms(),
+        });
+        let text = match args.action {
+            SessionAction::Start => match &snapshot.task_label {
+                Some(lbl) => format!("session started ({}) label=\"{lbl}\"", self.session.label),
+                None => format!("session started ({})", self.session.label),
+            },
+            SessionAction::Complete => match &snapshot.summary {
+                Some(summary) => format!(
+                    "session {} ({}) summary=\"{summary}\"",
+                    state_str, self.session.label
+                ),
+                None => format!("session {} ({})", state_str, self.session.label),
+            },
+            SessionAction::Status => format!(
+                "session {} ({}) state={}",
+                self.session.id, self.session.label, state_str
+            ),
+        };
+        let mut result = CallToolResult::structured(json!({
+            "version": VERSION,
+            "route": "session",
+            "action": args.action,
+            "data": data,
+        }));
+        result.content = vec![ContentBlock::text(text)];
+        Ok(result)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -806,7 +1285,7 @@ impl ServerHandler for Host {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("useui", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Background authority is installed by the operator. Read capabilities before acting. When capabilities reports browserExtension connected=true, prefer the browser tool for Chromium web workflows (fast compact DOM snapshots, compound act steps, and parallel batchRead in background tabs without stealing focus). Use targets (optionally with includeOffscreen, includeApps, includeDisplays) to discover windows, apps, and displays. Use open (optionally with observe) to launch apps or open URLs in the background (activate: true requires foregroundAllowed). Use clipboard (read/write/clear; includeText: true required to read clipboard contents) without stealing focus. Use observe (optionally with scope: webArea/menuBar, interactiveOnly, query, or role-optional axSelectors) to establish provenance. Use act with observeAfter to combine action + expect wait + fresh post-action observation in a single call. Use waitFor for AX predicates, urlContains, ocrContains (even without AX), or windowAbsent. Unknown delivery must be reconciled before retrying. Use only actions advertised by the live element. The foreground route requires an operator grant and explicit foreground: true on act. Foreground pointer operations require fresh image-backed evidence.")
+            .with_instructions("Background authority is installed by the operator. Read capabilities before acting. When capabilities reports browserExtension connected=true, prefer the browser tool for Chromium web workflows (fast compact DOM snapshots, compound act steps, and parallel batchRead in background tabs without stealing focus). Use targets (optionally with includeOffscreen, includeApps, includeDisplays) to discover windows, apps, and displays. Use open (optionally with observe) to launch apps or open URLs in the background (activate: true requires foregroundAllowed). Use clipboard (read/write/clear; includeText: true required to read clipboard contents) without stealing focus. Use observe (optionally with scope: webArea/menuBar, interactiveOnly, query, or role-optional axSelectors) to establish provenance. Use act with observeAfter to combine action + expect wait + fresh post-action observation in a single call. Use waitFor for AX predicates, urlContains, ocrContains (even without AX), or windowAbsent. Unknown delivery must be reconciled before retrying. Use only actions advertised by the live element. The foreground route requires an operator grant and explicit foreground: true on act. Foreground pointer operations require fresh image-backed evidence. When you finish a desktop or browser task, call session(action: 'complete', summary: '...') so UseUI displays the closing tick and winds down Live View cleanly while keeping the server ready.")
     }
 }
 
@@ -1008,8 +1487,9 @@ mod tests {
             "action": "act",
             "tabId": 7,
             "snapshotId": "snap-1",
+            "intent": "Filtering Nigerian startups",
             "steps": [
-                { "kind": "click", "ref": "b1.3" },
+                { "kind": "click", "ref": "b1.3", "intent": "Clicking the checkout button" },
                 { "kind": "waitFor", "urlContains": "country=nigeria" }
             ],
             "returnSnapshot": true,
@@ -1017,7 +1497,25 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(parsed.action, BrowserAction::Act));
-        assert_eq!(parsed.steps.unwrap().len(), 2);
+        assert_eq!(
+            parsed.intent.as_deref(),
+            Some("Filtering Nigerian startups")
+        );
+        let steps = parsed.steps.unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(
+            steps[0].intent.as_deref(),
+            Some("Clicking the checkout button")
+        );
+
+        let act_with_intent: ActArgs = serde_json::from_value(json!({
+            "observationId": "obs-1",
+            "target": { "pid": 12, "windowId": 34 },
+            "intent": "Closing the modal",
+            "steps": [{ "actionId": "a1", "operation": { "kind": "cancel", "params": { "elementRef": "e1.1" } } }]
+        }))
+        .unwrap();
+        assert_eq!(act_with_intent.intent.as_deref(), Some("Closing the modal"));
 
         let formatted = compact::format_browser_result(
             "batchRead",
@@ -1031,5 +1529,40 @@ mod tests {
         assert!(formatted.contains("batchRead pages=1 ms=1420"));
         assert!(formatted.contains("OPay"));
         assert!(formatted.contains("Fintech in Nigeria"));
+    }
+
+    #[test]
+    fn session_args_and_task_state_lifecycle_work() {
+        let complete: SessionArgs = serde_json::from_value(json!({
+            "action": "complete",
+            "summary": "Submitted application form",
+            "outcome": "completed"
+        }))
+        .unwrap();
+        assert_eq!(complete.action, SessionAction::Complete);
+        assert_eq!(complete.outcome, Some(TaskOutcome::Completed));
+        assert_eq!(
+            complete.summary.as_deref(),
+            Some("Submitted application form")
+        );
+
+        // Model arguments cannot forge unknown fields on session tool.
+        assert!(
+            serde_json::from_value::<SessionArgs>(json!({
+                "action": "complete",
+                "grantId": "forged"
+            }))
+            .is_err()
+        );
+
+        let mut state = TaskState::default();
+        assert_eq!(state.state_name(), "idle");
+        state.mark_active(1000, Some("Filling form".into()));
+        assert_eq!(state.state_name(), "active");
+        assert_eq!(state.task_label.as_deref(), Some("Filling form"));
+        state.mark_complete(2450, TaskOutcome::Completed, Some("Submitted form".into()));
+        assert_eq!(state.state_name(), "completed");
+        assert_eq!(state.elapsed_ms(), Some(1450));
+        assert_eq!(state.summary.as_deref(), Some("Submitted form"));
     }
 }

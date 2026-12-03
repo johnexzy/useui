@@ -70,10 +70,11 @@ See [docs/runtime.md](docs/runtime.md) and [docs/protocol.md](docs/protocol.md) 
    ```
    The DMG and `.sha256` checksum are written to `.artifacts/dmg-dist`.
 2. Open the DMG and drag **UseUI.app** into **Applications**.
-3. Open **UseUI.app** to:
-   - **Copy MCP Config** (automatically populated with `/Applications/UseUI.app/Contents/MacOS/useui` and an optional toggle for `--allow-foreground`),
-   - **Install Browser Bridge** (registers the Chrome Native Messaging manifest and stages the unpacked MV3 extension), and
-   - **Install Skill…** (copies `skills/useui` into a project's `.claude/skills/` folder for Claude Code Desktop).
+3. Open **UseUI.app**. It finds your MCP clients and browsers and shows what's already set up:
+   - **Connect your agent → Connect** adds UseUI to every detected client in one step: Claude Code (via `claude mcp add-json --scope user`), Claude Desktop, Cursor, Windsurf, VS Code and Antigravity. Other config files are merged in place with a timestamped `.useui-backup-…` copy alongside. Choose **Background only** or **Allow foreground** (adds `--allow-foreground`). **Copy config** covers any other client.
+   - **Allow UseUI Agent → Allow** adds **UseUI Agent** to System Settings › Accessibility and opens that list. One switch covers every connected client. **Allow recording** does the same for Screen Recording (optional).
+   - **Browser extension**: the Native Messaging manifest and extension folder are installed automatically. **Open Chrome** opens the extensions page and shows the folder in Finder to drag in (Developer mode on). The step ticks once the extension connects.
+   - **Claude Code skill → Install** adds the `useui` skill to `~/.claude/skills` for all your projects.
 
 For universal archive installation, code-signing checks, and v3 migration guidance, see [docs/native-delivery.md](docs/native-delivery.md).
 
@@ -118,7 +119,7 @@ Add `useui` to your MCP client configuration (Claude Desktop, Cursor, Windsurf, 
 
 ### Chromium Browser Accelerator Setup
 
-Register the Native Messaging host manifest and stage the unpacked extension from the CLI (or via **Install Browser Bridge** inside `UseUI.app`):
+Register the Native Messaging host manifest and stage the unpacked extension from the CLI (`UseUI.app` also does this automatically each time it opens):
 
 ```sh
 /Applications/UseUI.app/Contents/MacOS/useui --install-browser-bridge
@@ -130,7 +131,7 @@ Then open `chrome://extensions` (or `brave://extensions`, `arc://extensions`, `e
 
 ## macOS Permissions & Privacy
 
-Only grant the permissions needed by the features you use. macOS attributes privacy permissions to the host app launching the MCP server (your terminal, IDE, or desktop client):
+Only grant the permissions needed by the features you use. Inside `UseUI.app` the runtime ships as its own helper app, `Contents/Helpers/UseUI Agent.app`, and disclaims responsibility at launch, so macOS asks for permissions once for **UseUI Agent**, whichever client starts it. The app is ad-hoc signed, so macOS treats each new build as a new app: after an update, switch UseUI Agent off and on again. A standalone archive or a source build still runs under the permissions of the app that launches it (your terminal, IDE, or desktop client):
 
 1. **Accessibility**: Required for semantic observation and background AX actions. Does not require Screen Recording.
 2. **Screen & System Audio Recording** (macOS 14+): Required only for `observe(includeScreenshot: true)` / `observe(includeOcr: true)`, `waitFor(ocrContains)`, and `USEUI_LIVE_PREVIEW=1`.

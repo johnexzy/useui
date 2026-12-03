@@ -9,6 +9,8 @@ final class RuntimeProcess: @unchecked Sendable {
     private let livePreview: Bool
     private let menuBar: Bool
     private let telemetrySocketPath: String?
+    private let visualIdentity: RuntimeVisualIdentity
+    private let hostPid: pid_t?
     private var session: RuntimeSession!
     private var output: OutputPump!
     private var signals: [DispatchSourceSignal] = []
@@ -16,11 +18,14 @@ final class RuntimeProcess: @unchecked Sendable {
     private var exitCode: Int32 = 0
     private var stopped = false
 
-    init(visualFeedback: Bool, livePreview: Bool, menuBar: Bool, telemetrySocketPath: String?) {
+    init(visualFeedback: Bool, livePreview: Bool, menuBar: Bool, telemetrySocketPath: String?,
+         visualIdentity: RuntimeVisualIdentity, hostPid: pid_t?) {
         self.visualFeedback = visualFeedback
         self.livePreview = livePreview
         self.menuBar = menuBar
         self.telemetrySocketPath = telemetrySocketPath
+        self.visualIdentity = visualIdentity
+        self.hostPid = hostPid
     }
 
     func start(preinstalledSignals: [DispatchSourceSignal] = []) {
@@ -30,6 +35,9 @@ final class RuntimeProcess: @unchecked Sendable {
                             onFailure: { [weak self] in self?.session.shutdown() })
         session = RuntimeSession(visualFeedback: visualFeedback, livePreview: livePreview,
                                  menuBar: menuBar, telemetrySocketPath: telemetrySocketPath,
+                                 visualIdentity: visualIdentity,
+                                 onQuit: { [weak self] in self?.requestGracefulQuit() },
+                                 onQuitAll: { [weak self] in self?.requestGracefulQuitAll() },
                                  emit: { [weak self] response in
             guard let self else { return }
             do { try self.output.send(response) }
@@ -106,6 +114,25 @@ final class RuntimeProcess: @unchecked Sendable {
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
+    private func requestGracefulQuit() {
+        // When hosted by `useui`, signal our verified direct parent so it cancels MCP,
+        // sends clean EOF (triggering Live View's closing tick), and releases its SessionLease.
+        if let hostPid, hostPid > 1, getppid() == hostPid {
+            if Darwin.kill(hostPid, SIGTERM) == 0 {
+                return
+            }
+        }
+        session.shutdown()
+    }
+
+    private func requestGracefulQuitAll() {
+        let selfHost = hostPid
+        for pid in UseUISessionRegistry.activeHostPIDs() where pid != selfHost {
+            _ = Darwin.kill(pid, SIGTERM)
+        }
+        requestGracefulQuit()
+    }
+
     func result() -> Int32 { lock.lock(); defer { lock.unlock() }; return exitCode }
     func shouldRun() -> Bool { lock.lock(); defer { lock.unlock() }; return !stopped }
     private func diagnostic(_ message: String) {
@@ -119,6 +146,46 @@ private final class EarlySignalFlag: @unchecked Sendable {
     func mark() { lock.lock(); signalled = true; lock.unlock() }
     var triggered: Bool { lock.lock(); defer { lock.unlock() }; return signalled }
 }
+
+/// Inside UseUI Agent.app the runtime answers to macOS for its own privacy permissions, so
+/// Accessibility and Screen Recording are granted once to UseUI Agent instead of to every app
+/// that starts an agent. Re-executes in place (same pid and pipes) with responsibility disclaimed.
+private func becomeResponsibleForSelf() {
+    let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+    guard Bundle.main.bundleIdentifier != nil, let path = Bundle.main.executablePath,
+          let responsible = dlsym(defaultHandle, "responsibility_get_pid_responsible_for_pid"),
+          let disclaim = dlsym(defaultHandle, "responsibility_spawnattrs_setdisclaim") else { return }
+    typealias Responsible = @convention(c) (pid_t) -> pid_t
+    typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    guard unsafeBitCast(responsible, to: Responsible.self)(getpid()) != getpid() else { return }
+    var attributes: posix_spawnattr_t?
+    posix_spawnattr_init(&attributes)
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETEXEC))
+    _ = unsafeBitCast(disclaim, to: Disclaim.self)(&attributes, 1)
+    // Returns only if the exec failed; the runtime then carries on under its launcher's permissions.
+    posix_spawn(nil, path, nil, &attributes, CommandLine.unsafeArgv, environ)
+    posix_spawnattr_destroy(&attributes)
+}
+
+/// `--permissions` prints the grants as JSON; `--request-accessibility` and `--request-screen-recording`
+/// add UseUI Agent to the matching System Settings list and show the system prompt.
+private func runPermissionCommand(_ command: String) -> Never {
+    switch command {
+    case "--permissions":
+        print("{\"accessibility\":\(AXIsProcessTrusted()),\"screenRecording\":\(CGPreflightScreenCaptureAccess())}")
+    case "--request-accessibility":
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    case "--request-screen-recording":
+        _ = CGRequestScreenCaptureAccess()
+    default:
+        FileHandle.standardError.write(Data("useui-runtime: unknown argument \(command)\n".utf8))
+        exit(64)
+    }
+    exit(0)
+}
+
+becomeResponsibleForSelf()
+if CommandLine.arguments.count > 1 { runPermissionCommand(CommandLine.arguments[1]) }
 
 MainActor.assumeIsolated {
     // Mask termination signals before AppKit initialization so SIGTERM/SIGINT during startup exits cleanly.
@@ -138,12 +205,21 @@ MainActor.assumeIsolated {
     let previewRequested = environment["USEUI_LIVE_PREVIEW"] == "1" || environment["CUA_LIVE_PREVIEW"] == "1"
     let menuBarRequested = (feedbackRequested || previewRequested) && environment["USEUI_MENUBAR"] != "0"
     let telemetrySocketPath = environment["USEUI_TELEMETRY_SOCK"]
+    let hostPid = environment["USEUI_HOST_PID"].flatMap { Int32($0) }
+    let sessionSlot = Int(environment["USEUI_SESSION_SLOT"] ?? "0") ?? 0
+    let visualIdentity = RuntimeVisualIdentity(
+        sessionId: environment["USEUI_SESSION_ID"] ?? "default",
+        slot: sessionSlot,
+        label: environment["USEUI_SESSION_LABEL"] ?? (sessionSlot == 0 ? "UseUI" : "UseUI · \(sessionSlot + 1)")
+    )
     let useAppKit = (feedbackRequested || previewRequested) && NSApplication.shared.setActivationPolicy(.accessory)
     if earlyStop.triggered { exit(0) }
     let process = RuntimeProcess(visualFeedback: useAppKit && feedbackRequested,
                                  livePreview: useAppKit && previewRequested,
                                  menuBar: useAppKit && menuBarRequested,
-                                 telemetrySocketPath: useAppKit ? telemetrySocketPath : nil)
+                                 telemetrySocketPath: useAppKit ? telemetrySocketPath : nil,
+                                 visualIdentity: visualIdentity,
+                                 hostPid: hostPid)
     process.start(preinstalledSignals: earlySignals)
     if earlyStop.triggered { exit(0) }
     if process.shouldRun() {

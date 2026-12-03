@@ -515,14 +515,15 @@ struct NativeForegroundPlatform: ForegroundPlatform {
 
     private func screenHit(_ point: Point, target: Target, includeOverlaySurfaces: Bool) -> Bool {
         let runtimePID = UInt32(getpid())
-        let previewID = LivePreviewPanel.interactiveWindowID.withLock { $0 }
+        let previewIDs = LivePreviewPanel.interactiveWindowIDs.withLock { $0 }
         var displayCount: UInt32 = 0
         var display: CGDirectDisplayID = 0
         guard CGGetDisplaysWithPoint(CGPoint(x: point.x, y: point.y), 1, &display, &displayCount) == .success, displayCount > 0,
               let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
               let frontWindow = windows.first(where: { row in
                   let owner = row[kCGWindowOwnerPID as String] as? UInt32
-                  let interactivePreview = previewID != nil && row[kCGWindowNumber as String] as? UInt32 == previewID && owner == runtimePID
+                  let winNum = row[kCGWindowNumber as String] as? UInt32
+                  let interactivePreview = winNum.map { previewIDs.contains($0) } == true && owner == runtimePID
                   guard let layer = row[kCGWindowLayer as String] as? Int,
                         interactivePreview || (owner != runtimePID && (includeOverlaySurfaces ? layer >= 0 : layer == 0)),
                         let alpha = row[kCGWindowAlpha as String] as? Double, alpha > 0,
