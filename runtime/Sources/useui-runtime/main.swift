@@ -147,6 +147,46 @@ private final class EarlySignalFlag: @unchecked Sendable {
     var triggered: Bool { lock.lock(); defer { lock.unlock() }; return signalled }
 }
 
+/// Inside UseUI Agent.app the runtime answers to macOS for its own privacy permissions, so
+/// Accessibility and Screen Recording are granted once to UseUI Agent instead of to every app
+/// that starts an agent. Re-executes in place (same pid and pipes) with responsibility disclaimed.
+private func becomeResponsibleForSelf() {
+    let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+    guard Bundle.main.bundleIdentifier != nil, let path = Bundle.main.executablePath,
+          let responsible = dlsym(defaultHandle, "responsibility_get_pid_responsible_for_pid"),
+          let disclaim = dlsym(defaultHandle, "responsibility_spawnattrs_setdisclaim") else { return }
+    typealias Responsible = @convention(c) (pid_t) -> pid_t
+    typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    guard unsafeBitCast(responsible, to: Responsible.self)(getpid()) != getpid() else { return }
+    var attributes: posix_spawnattr_t?
+    posix_spawnattr_init(&attributes)
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETEXEC))
+    _ = unsafeBitCast(disclaim, to: Disclaim.self)(&attributes, 1)
+    // Returns only if the exec failed; the runtime then carries on under its launcher's permissions.
+    posix_spawn(nil, path, nil, &attributes, CommandLine.unsafeArgv, environ)
+    posix_spawnattr_destroy(&attributes)
+}
+
+/// `--permissions` prints the grants as JSON; `--request-accessibility` and `--request-screen-recording`
+/// add UseUI Agent to the matching System Settings list and show the system prompt.
+private func runPermissionCommand(_ command: String) -> Never {
+    switch command {
+    case "--permissions":
+        print("{\"accessibility\":\(AXIsProcessTrusted()),\"screenRecording\":\(CGPreflightScreenCaptureAccess())}")
+    case "--request-accessibility":
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    case "--request-screen-recording":
+        _ = CGRequestScreenCaptureAccess()
+    default:
+        FileHandle.standardError.write(Data("useui-runtime: unknown argument \(command)\n".utf8))
+        exit(64)
+    }
+    exit(0)
+}
+
+becomeResponsibleForSelf()
+if CommandLine.arguments.count > 1 { runPermissionCommand(CommandLine.arguments[1]) }
+
 MainActor.assumeIsolated {
     // Mask termination signals before AppKit initialization so SIGTERM/SIGINT during startup exits cleanly.
     signal(SIGPIPE, SIG_IGN)

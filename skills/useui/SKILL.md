@@ -26,6 +26,7 @@ Use the connected server's `capabilities`, `browser`, `targets`, `open`, `clipbo
 ## Launch, find, and observe (Native Mac Apps & Fallback)
 
 1. Check `capabilities` for available permissions, actions, and the installed execution mode (`backgroundRequired` or `foregroundAllowed`).
+   - If `accessibility` is false, ask the user to open UseUI, choose **Allow** under **Allow UseUI Agent**, and switch on UseUI Agent in System Settings. One switch covers every client.
 2. Use `targets` to discover open windows, running/installed apps, and displays:
    - Filter windows by exact `bundleId`, case-insensitive `titleContains` / `ownerContains`, or `unbundledOnly: true` for launcher child processes.
    - Pass `includeOffscreen: true` to include minimized, hidden, or other-Space windows (each target gains an `onScreen` flag).

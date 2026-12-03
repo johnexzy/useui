@@ -15,27 +15,24 @@ struct ClientDescriptor: Equatable, Sendable {
     let style: Style
     /// Claude Code is changed through its own CLI, which owns `~/.claude.json`.
     let usesClaudeCLI: Bool
-    /// The app macOS asks to hold Accessibility when this client runs UseUI.
-    let permissionHolder: String
 
     static let all: [ClientDescriptor] = [
         ClientDescriptor(id: "claude-code", name: "Claude Code", apps: [], configPath: ".claude.json",
-                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: true,
-                         permissionHolder: "the terminal or app you run Claude Code in"),
+                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: true),
         ClientDescriptor(id: "claude-desktop", name: "Claude Desktop", apps: ["Claude.app"],
                          configPath: "Library/Application Support/Claude/claude_desktop_config.json",
-                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false, permissionHolder: "Claude"),
+                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false),
         ClientDescriptor(id: "cursor", name: "Cursor", apps: ["Cursor.app"], configPath: ".cursor/mcp.json",
-                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false, permissionHolder: "Cursor"),
+                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false),
         ClientDescriptor(id: "windsurf", name: "Windsurf", apps: ["Windsurf.app"],
                          configPath: ".codeium/windsurf/mcp_config.json",
-                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false, permissionHolder: "Windsurf"),
+                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false),
         ClientDescriptor(id: "vscode", name: "VS Code", apps: ["Visual Studio Code.app"],
                          configPath: "Library/Application Support/Code/User/mcp.json",
-                         serversKey: "servers", style: .vscode, usesClaudeCLI: false, permissionHolder: "Visual Studio Code"),
+                         serversKey: "servers", style: .vscode, usesClaudeCLI: false),
         ClientDescriptor(id: "antigravity", name: "Antigravity", apps: ["Antigravity.app"],
                          configPath: ".gemini/config/mcp_config.json",
-                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false, permissionHolder: "Antigravity"),
+                         serversKey: "mcpServers", style: .standard, usesClaudeCLI: false),
     ]
 }
 
@@ -46,6 +43,47 @@ enum ClientState: Equatable, Sendable {
     case outdated
     /// The config file exists but is not plain JSON (for example JSON with comments).
     case unreadable
+}
+
+/// What UseUI Agent holds in System Settings › Privacy & Security. The runtime ships as its own
+/// app inside UseUI.app, so these grants cover every MCP client that starts it.
+struct AgentPermissions: Decodable, Equatable, Sendable {
+    var accessibility: Bool
+    var screenRecording: Bool
+
+    enum Request: String, Sendable {
+        case accessibility = "--request-accessibility"
+        case screenRecording = "--request-screen-recording"
+    }
+
+    /// `Contents/Helpers/UseUI Agent.app` next to the `useui` server in `Contents/MacOS`.
+    static func agentExecutable(nextTo host: URL) -> URL {
+        host.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Helpers/UseUI Agent.app/Contents/MacOS/useui-runtime")
+    }
+
+    /// Asks the agent itself, since only it knows what macOS granted to it.
+    static func read(agent: URL) -> AgentPermissions? {
+        try? JSONDecoder().decode(AgentPermissions.self, from: run(agent, "--permissions"))
+    }
+
+    /// Adds UseUI Agent to the System Settings list and shows the system prompt.
+    static func request(_ request: Request, agent: URL) {
+        _ = run(agent, request.rawValue)
+    }
+
+    private static func run(_ agent: URL, _ argument: String) -> Data {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = agent
+        process.arguments = [argument]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return Data() }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return data
+    }
 }
 
 enum SkillState: Equatable, Sendable { case notInstalled, installed, outdated }

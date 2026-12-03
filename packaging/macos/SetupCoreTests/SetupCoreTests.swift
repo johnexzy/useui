@@ -135,4 +135,22 @@ final class SetupCoreTests: XCTestCase {
         XCTAssertEqual(Darwin.listen(fd, 1), 0)
         XCTAssertTrue(env.extensionConnected())
     }
+
+    func testAgentPermissionsComeFromTheAgent() throws {
+        let host = home.appendingPathComponent("UseUI.app/Contents/MacOS/useui")
+        let agent = AgentPermissions.agentExecutable(nextTo: host)
+        XCTAssertEqual(agent.path, home.appendingPathComponent("UseUI.app/Contents/Helpers/UseUI Agent.app/Contents/MacOS/useui-runtime").path)
+        XCTAssertNil(AgentPermissions.read(agent: agent))
+
+        try FileManager.default.createDirectory(at: agent.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let log = home.appendingPathComponent("requests")
+        try Data("""
+        #!/bin/sh
+        if [ "$1" = --permissions ]; then echo '{"accessibility":true,"screenRecording":false}'; else echo "$1" >> '\(log.path)'; fi
+        """.utf8).write(to: agent)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agent.path)
+        XCTAssertEqual(AgentPermissions.read(agent: agent), AgentPermissions(accessibility: true, screenRecording: false))
+        AgentPermissions.request(.screenRecording, agent: agent)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "--request-screen-recording\n")
+    }
 }
