@@ -251,23 +251,21 @@ function finishActivity(entry, ok, finalLabel) {
 
 function updateBadge() {
   try {
+    const show = (text, background, foreground) => {
+      chrome.action.setBadgeText({ text });
+      if (!text) return;
+      chrome.action.setBadgeBackgroundColor({ color: background });
+      chrome.action.setBadgeTextColor?.({ color: foreground });
+    };
     if (!connected) {
-      chrome.action.setBadgeText({ text: "OFF" });
-      chrome.action.setBadgeBackgroundColor({ color: "#506173" });
-      return;
+      show("OFF", "#506173", "#F2F7F5");
+    } else if (paused) {
+      show("II", "#F5A623", "#101C2C");
+    } else if (inFlightCount > 0) {
+      show(inFlightCount > 9 ? "9+" : String(inFlightCount), "#66E9BC", "#101C2C");
+    } else {
+      show("", "", ""); // Idle: the icon alone says UseUI is ready.
     }
-    if (paused) {
-      chrome.action.setBadgeText({ text: "II" });
-      chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
-      return;
-    }
-    if (inFlightCount > 0) {
-      chrome.action.setBadgeText({ text: inFlightCount > 9 ? "9+" : String(inFlightCount) });
-      chrome.action.setBadgeBackgroundColor({ color: "#059669" });
-      return;
-    }
-    chrome.action.setBadgeText({ text: "ON" });
-    chrome.action.setBadgeBackgroundColor({ color: "#10B981" });
   } catch {
     // Ignore badge errors in headless/unfocused environments.
   }
