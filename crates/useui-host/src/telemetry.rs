@@ -73,13 +73,7 @@ impl TelemetryClient {
         }
     }
 
-    pub fn emit_native_intent(
-        &self,
-        pid: u32,
-        window_id: u32,
-        action_kind: &str,
-        label: &str,
-    ) {
+    pub fn emit_native_intent(&self, pid: u32, window_id: u32, action_kind: &str, label: &str) {
         let Some(tx) = &self.tx else {
             return;
         };
@@ -299,10 +293,7 @@ mod tests {
 
         let mut explicit = serde_json::Map::new();
         explicit.insert("intent".into(), json!("Closing the modal"));
-        assert_eq!(
-            describe_browser_call("act", &explicit),
-            "Closing the modal"
-        );
+        assert_eq!(describe_browser_call("act", &explicit), "Closing the modal");
 
         let mut step_intent = serde_json::Map::new();
         step_intent.insert(

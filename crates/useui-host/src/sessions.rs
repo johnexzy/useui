@@ -104,10 +104,8 @@ impl SessionLease {
 
     pub fn acquire_in(registry_dir: PathBuf, pid: u32, custom_label: Option<String>) -> Self {
         let session_id = format!("sess-{pid}");
-        let slot = match allocate_slot(&registry_dir, pid, &session_id, custom_label.as_deref()) {
-            Ok(slot) => slot,
-            Err(_) => 0,
-        };
+        let slot = allocate_slot(&registry_dir, pid, &session_id, custom_label.as_deref())
+            .unwrap_or_default();
         let identity = SessionIdentity::for_slot(session_id, slot, custom_label);
         Self {
             identity,

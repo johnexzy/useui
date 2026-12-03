@@ -684,7 +684,12 @@ impl Host {
         Parameters(args): Parameters<ObserveArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(intent) = args.intent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(intent) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             self.telemetry.emit_native_intent(
                 args.target.pid,
                 args.target.window_id,
@@ -721,9 +726,18 @@ impl Host {
         Parameters(args): Parameters<ActArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(intent) = args.intent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            self.telemetry
-                .emit_native_intent(args.target.pid, args.target.window_id, "act", intent);
+        if let Some(intent) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.telemetry.emit_native_intent(
+                args.target.pid,
+                args.target.window_id,
+                "act",
+                intent,
+            );
         }
         self.execute(
             RequestBody::Act(ActRequest {
@@ -750,7 +764,12 @@ impl Host {
         Parameters(args): Parameters<WaitArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(intent) = args.intent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(intent) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             self.telemetry.emit_native_intent(
                 args.target.pid,
                 args.target.window_id,
@@ -914,7 +933,12 @@ impl Host {
         if let Some(v) = args.visual {
             params.insert("visual".into(), json!(v));
         }
-        if let Some(v) = args.intent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(v) = args
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             params.insert("intent".into(), json!(v));
         }
         // Attach deterministic multi-agent session metadata so concurrent MCP hosts
@@ -1473,10 +1497,16 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(parsed.action, BrowserAction::Act));
-        assert_eq!(parsed.intent.as_deref(), Some("Filtering Nigerian startups"));
+        assert_eq!(
+            parsed.intent.as_deref(),
+            Some("Filtering Nigerian startups")
+        );
         let steps = parsed.steps.unwrap();
         assert_eq!(steps.len(), 2);
-        assert_eq!(steps[0].intent.as_deref(), Some("Clicking the checkout button"));
+        assert_eq!(
+            steps[0].intent.as_deref(),
+            Some("Clicking the checkout button")
+        );
 
         let act_with_intent: ActArgs = serde_json::from_value(json!({
             "observationId": "obs-1",
