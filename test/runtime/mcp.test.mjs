@@ -49,7 +49,7 @@ test("installed Rust MCP host keeps one native epoch and rejects model policy up
   try {
     await session.initialize();
     const listed = await session.request("tools/list", {});
-    assert.deepEqual(listed.result.tools.map((t) => t.name).sort(), ["act", "browser", "capabilities", "clipboard", "observe", "open", "targets", "waitFor"].sort());
+    assert.deepEqual(listed.result.tools.map((t) => t.name).sort(), ["act", "browser", "capabilities", "clipboard", "observe", "open", "session", "targets", "waitFor"].sort());
     for (const tool of listed.result.tools) {
       assert.equal(tool.inputSchema.additionalProperties, false);
       for (const forbidden of ["grantId", "mode", "epoch", "authority"]) assert.equal(tool.inputSchema.properties[forbidden], undefined);
@@ -94,6 +94,18 @@ test("installed Rust MCP host keeps one native epoch and rejects model policy up
     const browserStatus = await session.tool("browser", { action: "status" });
     assert.equal(browserStatus.result.isError, false);
     assert.equal(typeof browserStatus.result.structuredContent.data.connected, "boolean");
+    const taskStart = await session.tool("session", { action: "start", label: "Verify workflow" });
+    assert.equal(taskStart.result.isError, false);
+    assert.equal(taskStart.result.structuredContent.data.state, "active");
+    assert.equal(taskStart.result.structuredContent.data.taskLabel, "Verify workflow");
+    const taskDone = await session.tool("session", { action: "complete", summary: "Verified cleanly", outcome: "completed" });
+    assert.equal(taskDone.result.isError, false);
+    assert.equal(taskDone.result.structuredContent.data.state, "completed");
+    assert.equal(taskDone.result.structuredContent.data.summary, "Verified cleanly");
+    const taskStatus = await session.tool("session", { action: "status" });
+    assert.equal(taskStatus.result.isError, false);
+    assert.equal(taskStatus.result.structuredContent.data.state, "completed");
+    assert.equal(taskStatus.result.structuredContent.data.outcome, "completed");
     assert.equal(alive(session.helperPid), true);
   } finally { await session.close(); }
 });

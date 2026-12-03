@@ -5,12 +5,28 @@ struct UseUISetup {
     @MainActor
     static func main() {
         let app = NSApplication.shared
+        installMainMenu(on: app)
         let window = SetupWindow(hostURL: hostURL())
         app.setActivationPolicy(.regular)
         window.center()
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         withExtendedLifetime(window) { app.run() }
+    }
+
+    @MainActor
+    private static func installMainMenu(on app: NSApplication) {
+        let mainMenu = NSMenu()
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu(title: "UseUI")
+        appMenu.addItem(
+            withTitle: "Quit UseUI",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        appMenuItem.submenu = appMenu
+        app.mainMenu = mainMenu
     }
 
     private static func hostURL() -> URL? {

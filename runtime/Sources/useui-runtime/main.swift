@@ -9,6 +9,8 @@ final class RuntimeProcess: @unchecked Sendable {
     private let livePreview: Bool
     private let menuBar: Bool
     private let telemetrySocketPath: String?
+    private let visualIdentity: RuntimeVisualIdentity
+    private let hostPid: pid_t?
     private var session: RuntimeSession!
     private var output: OutputPump!
     private var signals: [DispatchSourceSignal] = []
@@ -16,11 +18,14 @@ final class RuntimeProcess: @unchecked Sendable {
     private var exitCode: Int32 = 0
     private var stopped = false
 
-    init(visualFeedback: Bool, livePreview: Bool, menuBar: Bool, telemetrySocketPath: String?) {
+    init(visualFeedback: Bool, livePreview: Bool, menuBar: Bool, telemetrySocketPath: String?,
+         visualIdentity: RuntimeVisualIdentity, hostPid: pid_t?) {
         self.visualFeedback = visualFeedback
         self.livePreview = livePreview
         self.menuBar = menuBar
         self.telemetrySocketPath = telemetrySocketPath
+        self.visualIdentity = visualIdentity
+        self.hostPid = hostPid
     }
 
     func start(preinstalledSignals: [DispatchSourceSignal] = []) {
@@ -30,6 +35,9 @@ final class RuntimeProcess: @unchecked Sendable {
                             onFailure: { [weak self] in self?.session.shutdown() })
         session = RuntimeSession(visualFeedback: visualFeedback, livePreview: livePreview,
                                  menuBar: menuBar, telemetrySocketPath: telemetrySocketPath,
+                                 visualIdentity: visualIdentity,
+                                 onQuit: { [weak self] in self?.requestGracefulQuit() },
+                                 onQuitAll: { [weak self] in self?.requestGracefulQuitAll() },
                                  emit: { [weak self] response in
             guard let self else { return }
             do { try self.output.send(response) }
@@ -106,6 +114,25 @@ final class RuntimeProcess: @unchecked Sendable {
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
+    private func requestGracefulQuit() {
+        // When hosted by `useui`, signal our verified direct parent so it cancels MCP,
+        // sends clean EOF (triggering Live View's closing tick), and releases its SessionLease.
+        if let hostPid, hostPid > 1, getppid() == hostPid {
+            if Darwin.kill(hostPid, SIGTERM) == 0 {
+                return
+            }
+        }
+        session.shutdown()
+    }
+
+    private func requestGracefulQuitAll() {
+        let selfHost = hostPid
+        for pid in UseUISessionRegistry.activeHostPIDs() where pid != selfHost {
+            _ = Darwin.kill(pid, SIGTERM)
+        }
+        requestGracefulQuit()
+    }
+
     func result() -> Int32 { lock.lock(); defer { lock.unlock() }; return exitCode }
     func shouldRun() -> Bool { lock.lock(); defer { lock.unlock() }; return !stopped }
     private func diagnostic(_ message: String) {
@@ -138,12 +165,21 @@ MainActor.assumeIsolated {
     let previewRequested = environment["USEUI_LIVE_PREVIEW"] == "1" || environment["CUA_LIVE_PREVIEW"] == "1"
     let menuBarRequested = (feedbackRequested || previewRequested) && environment["USEUI_MENUBAR"] != "0"
     let telemetrySocketPath = environment["USEUI_TELEMETRY_SOCK"]
+    let hostPid = environment["USEUI_HOST_PID"].flatMap { Int32($0) }
+    let sessionSlot = Int(environment["USEUI_SESSION_SLOT"] ?? "0") ?? 0
+    let visualIdentity = RuntimeVisualIdentity(
+        sessionId: environment["USEUI_SESSION_ID"] ?? "default",
+        slot: sessionSlot,
+        label: environment["USEUI_SESSION_LABEL"] ?? (sessionSlot == 0 ? "UseUI" : "UseUI · \(sessionSlot + 1)")
+    )
     let useAppKit = (feedbackRequested || previewRequested) && NSApplication.shared.setActivationPolicy(.accessory)
     if earlyStop.triggered { exit(0) }
     let process = RuntimeProcess(visualFeedback: useAppKit && feedbackRequested,
                                  livePreview: useAppKit && previewRequested,
                                  menuBar: useAppKit && menuBarRequested,
-                                 telemetrySocketPath: useAppKit ? telemetrySocketPath : nil)
+                                 telemetrySocketPath: useAppKit ? telemetrySocketPath : nil,
+                                 visualIdentity: visualIdentity,
+                                 hostPid: hostPid)
     process.start(preinstalledSignals: earlySignals)
     if earlyStop.triggered { exit(0) }
     if process.shouldRun() {

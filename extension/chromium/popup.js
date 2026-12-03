@@ -4,6 +4,7 @@ const extIdEl = document.getElementById("ext-id");
 const reconnectBtn = document.getElementById("reconnect");
 const pauseBtn = document.getElementById("pause-btn");
 const visualBtn = document.getElementById("visual-btn");
+const windowBtn = document.getElementById("window-btn");
 const closeTabsBtn = document.getElementById("close-tabs");
 const tabsList = document.getElementById("tabs-list");
 const activityList = document.getElementById("activity-list");
@@ -32,12 +33,17 @@ function renderTabs(tabs) {
   for (const t of tabs) {
     const row = document.createElement("div");
     row.className = "item clickable";
+    const sdot = document.createElement("span");
+    sdot.className = "dot";
+    sdot.style.background = t.accent || "#66E9BC";
+    sdot.style.flexShrink = "0";
     const main = document.createElement("span");
     main.className = "item-main";
     main.textContent = t.title || t.url || `Tab ${t.tabId}`;
     const meta = document.createElement("span");
     meta.className = "item-meta";
-    meta.textContent = t.active ? "Active" : "Jump";
+    meta.textContent = t.sessionLabel && t.sessionLabel !== "UseUI" ? t.sessionLabel : (t.active ? "Active" : "Jump");
+    row.appendChild(sdot);
     row.appendChild(main);
     row.appendChild(meta);
     row.addEventListener("click", async () => {
@@ -94,6 +100,10 @@ async function refresh() {
     const vis = res?.visualEnabled !== false;
     visualBtn.textContent = vis ? "Visuals: On" : "Visuals: Off";
 
+    const ded = Boolean(res?.dedicatedWindowEnabled);
+    windowBtn.textContent = ded ? "Live Window: Dedicated (Full Video)" : "Live Window: Current Chrome";
+    windowBtn.classList.toggle("primary", ded);
+
     renderTabs(res?.agentTabs || []);
     renderActivity(res?.recentActivity || []);
   } catch (err) {
@@ -109,6 +119,11 @@ pauseBtn.addEventListener("click", async () => {
 
 visualBtn.addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ type: "useui_toggle_visual" });
+  refresh();
+});
+
+windowBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "useui_toggle_dedicated_window" });
   refresh();
 });
 

@@ -31,6 +31,7 @@ pub(crate) struct Transport {
     reader: Option<JoinHandle<()>>,
     stderr: Option<JoinHandle<()>>,
     exit: Option<HelperExit>,
+    shutdown_grace: Duration,
 }
 
 impl Transport {
@@ -91,6 +92,7 @@ impl Transport {
             reader: Some(reader),
             stderr: Some(stderr),
             exit: None,
+            shutdown_grace: config.shutdown_grace,
         })
     }
 
@@ -121,8 +123,7 @@ impl Transport {
         // Forced fault paths call stop() before entering this method.
         self.stdin.take();
         if let Some(mut child) = self.child.take() {
-            let status = match tokio::time::timeout(Duration::from_millis(250), child.wait()).await
-            {
+            let status = match tokio::time::timeout(self.shutdown_grace, child.wait()).await {
                 Ok(status) => status.ok(),
                 Err(_) => {
                     let _ = child.start_kill();
