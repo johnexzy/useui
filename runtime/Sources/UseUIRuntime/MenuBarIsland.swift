@@ -150,9 +150,6 @@ final class MenuBarIsland: NSObject {
             onDuplicateLiveView: { [weak self] in
                 self?.onDuplicateLiveView()
             },
-            onHideOverlay: { [weak self] in
-                self?.onHideOverlay()
-            },
             onQuit: { [weak self] in
                 guard let self else { return }
                 self.popover.performClose(nil)
@@ -286,13 +283,17 @@ final class MenuBarIsland: NSObject {
 
     private func showContextMenu(relativeTo button: NSStatusBarButton) {
         let menu = NSMenu()
-        let liveItem = NSMenuItem(title: "Toggle Live View", action: #selector(menuToggleLiveView), keyEquivalent: "")
+        let liveItem = NSMenuItem(title: "Show or Hide Live View", action: #selector(menuToggleLiveView), keyEquivalent: "")
         liveItem.target = self
         menu.addItem(liveItem)
 
-        let dupItem = NSMenuItem(title: "Duplicate Live View", action: #selector(menuDuplicateLiveView), keyEquivalent: "")
+        let dupItem = NSMenuItem(title: "Open Another Live View", action: #selector(menuDuplicateLiveView), keyEquivalent: "")
         dupItem.target = self
         menu.addItem(dupItem)
+
+        let hideItem = NSMenuItem(title: "Hide Agent Pointer Now", action: #selector(menuHideOverlay), keyEquivalent: "")
+        hideItem.target = self
+        menu.addItem(hideItem)
 
         menu.addItem(.separator())
 
@@ -322,6 +323,10 @@ final class MenuBarIsland: NSObject {
         onDuplicateLiveView()
     }
 
+    @objc private func menuHideOverlay() {
+        onHideOverlay()
+    }
+
     @objc private func menuQuitSelf() {
         onQuit()
     }
@@ -342,26 +347,30 @@ final class MenuBarIsland: NSObject {
 }
 
 @MainActor
-private final class MenuBarPopoverController: NSViewController {
+final class MenuBarPopoverController: NSViewController {
+    private static let width: CGFloat = 320
     private let identity: RuntimeVisualIdentity
-    private let dot = NSView()
-    private let statusTitle: NSTextField
-    private let statusSubtitle = NSTextField(labelWithString: "Ready · Background control")
+
+    private let stateDot = PulseDot()
+    private let stateLabel = UseUIInterface.label("Ready", size: 11, weight: .semibold, color: UseUIInterface.fog)
+    private let sessionLine = UseUIInterface.label("", size: 11.5, color: UseUIInterface.fog)
+    private let nowTitle = UseUIInterface.label("Ready", size: 15, weight: .semibold)
+    private let nowDetail = UseUIInterface.label("", size: 12, color: UseUIInterface.fog)
+    private let recentStack = NSStackView()
+
     private let overlaySwitch = NSSwitch()
     private let dedicatedWindowSwitch = NSSwitch()
     private let motionControl = NSSegmentedControl(labels: ["Arc", "Snappy", "Reduced"], trackingMode: .selectOne, target: nil, action: nil)
-    private let liveViewButton = NSButton(title: "Live View", target: nil, action: nil)
-    private let duplicateViewButton = NSButton(title: "+ Duplicate", target: nil, action: nil)
-    private let hideButton = NSButton(title: "Hide Cue", target: nil, action: nil)
-    private let timelineStack = NSStackView()
-    private let quitButton: NSButton
-    private let quitAllButton = NSButton(title: "Quit All", target: nil, action: nil)
+    private lazy var liveViewButton = UseUIButton(title: "Live View", symbol: "play.rectangle.fill", style: .primary, target: self, action: #selector(liveViewClicked))
+    private lazy var duplicateButton = UseUIButton(title: "", symbol: "plus.rectangle.on.rectangle", style: .secondary, target: self, action: #selector(duplicateViewClicked))
+    private lazy var quitButton = UseUIButton(title: "Quit", style: .destructive, target: self, action: #selector(quitClicked))
+    private lazy var quitAllButton = UseUIButton(title: "Quit all", style: .quiet, target: self, action: #selector(quitAllClicked))
+    private var sessionCount = 1
 
     private let onToggleOverlay: @MainActor (Bool) -> Void
     private let onSelectMotion: @MainActor (CursorMotionStyle) -> Void
     private let onToggleLiveView: @MainActor () -> Void
     private let onDuplicateLiveView: @MainActor () -> Void
-    private let onHideOverlay: @MainActor () -> Void
     private let onQuit: @MainActor () -> Void
     private let onQuitAll: @MainActor () -> Void
 
@@ -373,18 +382,14 @@ private final class MenuBarPopoverController: NSViewController {
         onSelectMotion: @escaping @MainActor (CursorMotionStyle) -> Void,
         onToggleLiveView: @escaping @MainActor () -> Void,
         onDuplicateLiveView: @escaping @MainActor () -> Void,
-        onHideOverlay: @escaping @MainActor () -> Void,
         onQuit: @escaping @MainActor () -> Void,
         onQuitAll: @escaping @MainActor () -> Void
     ) {
         self.identity = identity
-        self.statusTitle = NSTextField(labelWithString: identity.label)
-        self.quitButton = NSButton(title: "Quit \(identity.label)", target: nil, action: nil)
         self.onToggleOverlay = onToggleOverlay
         self.onSelectMotion = onSelectMotion
         self.onToggleLiveView = onToggleLiveView
         self.onDuplicateLiveView = onDuplicateLiveView
-        self.onHideOverlay = onHideOverlay
         self.onQuit = onQuit
         self.onQuitAll = onQuitAll
         super.init(nibName: nil, bundle: nil)
@@ -403,206 +408,230 @@ private final class MenuBarPopoverController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 312, height: 396))
-        root.wantsLayer = true
-        root.layer?.backgroundColor = UseUIBrand.ink.cgColor
-        self.view = root
+        let root = FilledView(color: UseUIInterface.surface)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        root.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+        view = root
 
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 4.5
-        dot.layer?.backgroundColor = identity.accentColor.cgColor
-
-        statusTitle.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        statusTitle.textColor = UseUIBrand.paper
-        statusSubtitle.font = .systemFont(ofSize: 11.5)
-        statusSubtitle.textColor = UseUIBrand.paper.withAlphaComponent(0.70)
-        statusSubtitle.lineBreakMode = .byTruncatingTail
-
-        let overlayLabel = NSTextField(labelWithString: "Visual Overlay")
-        overlayLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        overlayLabel.textColor = UseUIBrand.paper
-        overlaySwitch.controlSize = .small
-        overlaySwitch.target = self
-        overlaySwitch.action = #selector(overlaySwitched)
-
-        let dedicatedLabel = NSTextField(labelWithString: "Dedicated Live Window")
-        dedicatedLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        dedicatedLabel.textColor = UseUIBrand.paper
-        dedicatedWindowSwitch.controlSize = .small
-        dedicatedWindowSwitch.state = .off
-        dedicatedWindowSwitch.target = self
-        dedicatedWindowSwitch.action = #selector(dedicatedWindowSwitched)
-
-        let motionLabel = NSTextField(labelWithString: "Cursor Motion")
-        motionLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        motionLabel.textColor = UseUIBrand.paper
-        motionControl.controlSize = .small
-        motionControl.target = self
-        motionControl.action = #selector(motionChanged)
-
-        liveViewButton.bezelStyle = .rounded
-        liveViewButton.controlSize = .small
-        liveViewButton.target = self
-        liveViewButton.action = #selector(liveViewClicked)
-
-        duplicateViewButton.bezelStyle = .rounded
-        duplicateViewButton.controlSize = .small
-        duplicateViewButton.target = self
-        duplicateViewButton.action = #selector(duplicateViewClicked)
-
-        hideButton.bezelStyle = .rounded
-        hideButton.controlSize = .small
-        hideButton.target = self
-        hideButton.action = #selector(hideClicked)
-
-        quitButton.bezelStyle = .rounded
-        quitButton.controlSize = .small
-        quitButton.contentTintColor = UseUIBrand.coral
-        quitButton.target = self
-        quitButton.action = #selector(quitClicked)
-
-        quitAllButton.bezelStyle = .rounded
-        quitAllButton.controlSize = .small
-        quitAllButton.contentTintColor = UseUIBrand.coral
-        quitAllButton.isHidden = true
-        quitAllButton.target = self
-        quitAllButton.action = #selector(quitAllClicked)
-
-        let timelineHeader = NSTextField(labelWithString: "RECENT ACTIVITY")
-        timelineHeader.font = .systemFont(ofSize: 10, weight: .bold)
-        timelineHeader.textColor = UseUIBrand.slate
-
-        timelineStack.orientation = .vertical
-        timelineStack.alignment = .leading
-        timelineStack.spacing = 5
-
-        let sep1 = NSBox(); sep1.boxType = .separator
-        let sep2 = NSBox(); sep2.boxType = .separator
-        let sep3 = NSBox(); sep3.boxType = .separator
-
-        for sub in [dot, statusTitle, statusSubtitle, sep1,
-                    overlayLabel, overlaySwitch, dedicatedLabel, dedicatedWindowSwitch,
-                    motionLabel, motionControl,
-                    liveViewButton, duplicateViewButton, hideButton, sep2, timelineHeader, timelineStack,
-                    sep3, quitButton, quitAllButton] {
-            sub.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(sub)
-        }
-
+        let content = NSStackView(views: [header(), UseUIInterface.separator(), nowSection(),
+                                          UseUIInterface.separator(), recentSection(),
+                                          UseUIInterface.separator(), settingsSection(),
+                                          UseUIInterface.separator(), footer()])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 0
+        content.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(content)
         NSLayoutConstraint.activate([
-            dot.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            dot.centerYAnchor.constraint(equalTo: statusTitle.centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 9),
-            dot.heightAnchor.constraint(equalToConstant: 9),
-
-            statusTitle.topAnchor.constraint(equalTo: root.topAnchor, constant: 13),
-            statusTitle.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
-            statusTitle.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            statusSubtitle.topAnchor.constraint(equalTo: statusTitle.bottomAnchor, constant: 2),
-            statusSubtitle.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            statusSubtitle.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            sep1.topAnchor.constraint(equalTo: statusSubtitle.bottomAnchor, constant: 10),
-            sep1.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            sep1.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            overlayLabel.topAnchor.constraint(equalTo: sep1.bottomAnchor, constant: 10),
-            overlayLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            overlaySwitch.centerYAnchor.constraint(equalTo: overlayLabel.centerYAnchor),
-            overlaySwitch.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            dedicatedLabel.topAnchor.constraint(equalTo: overlayLabel.bottomAnchor, constant: 10),
-            dedicatedLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            dedicatedWindowSwitch.centerYAnchor.constraint(equalTo: dedicatedLabel.centerYAnchor),
-            dedicatedWindowSwitch.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            motionLabel.topAnchor.constraint(equalTo: dedicatedLabel.bottomAnchor, constant: 10),
-            motionLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            motionControl.centerYAnchor.constraint(equalTo: motionLabel.centerYAnchor),
-            motionControl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            liveViewButton.topAnchor.constraint(equalTo: motionLabel.bottomAnchor, constant: 12),
-            liveViewButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            duplicateViewButton.centerYAnchor.constraint(equalTo: liveViewButton.centerYAnchor),
-            duplicateViewButton.leadingAnchor.constraint(equalTo: liveViewButton.trailingAnchor, constant: 6),
-            hideButton.centerYAnchor.constraint(equalTo: liveViewButton.centerYAnchor),
-            hideButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            sep2.topAnchor.constraint(equalTo: liveViewButton.bottomAnchor, constant: 12),
-            sep2.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            sep2.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            timelineHeader.topAnchor.constraint(equalTo: sep2.bottomAnchor, constant: 9),
-            timelineHeader.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-
-            timelineStack.topAnchor.constraint(equalTo: timelineHeader.bottomAnchor, constant: 6),
-            timelineStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            timelineStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-
-            sep3.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            sep3.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            sep3.topAnchor.constraint(greaterThanOrEqualTo: timelineStack.bottomAnchor, constant: 10),
-            sep3.bottomAnchor.constraint(equalTo: quitButton.topAnchor, constant: -9),
-
-            quitButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            quitButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -11),
-
-            quitAllButton.centerYAnchor.constraint(equalTo: quitButton.centerYAnchor),
-            quitAllButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.topAnchor.constraint(equalTo: root.topAnchor),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
-
+        for view in content.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        }
         refresh(items: [], activeLabel: nil, accent: nil)
     }
 
-    func refreshSessionCount(_ count: Int) {
-        quitAllButton.isHidden = count <= 1
-        if count > 1 {
-            quitAllButton.title = "Quit All (\(count))"
+    // MARK: Sections
+
+    private func padded(_ inner: NSView, top: CGFloat = 12, bottom: CGFloat = 12) -> NSView {
+        let box = NSView()
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: top),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -bottom),
+        ])
+        return box
+    }
+
+    private func row(_ views: [NSView], spacing: CGFloat = 8) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = spacing
+        return stack
+    }
+
+    private func spacer() -> NSView {
+        let view = NSView()
+        view.setContentHuggingPriority(.init(1), for: .horizontal)
+        view.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        return view
+    }
+
+    private func header() -> NSView {
+        let mark = NSImageView(image: UseUIBrand.markImage(size: 20))
+        mark.setAccessibilityElement(false)
+        let name = UseUIInterface.label("UseUI", size: 13.5, weight: .semibold)
+        let titles = NSStackView(views: [name, sessionLine])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 1
+        let state = row([stateDot, stateLabel], spacing: 6)
+        let line = row([mark, titles, spacer(), state], spacing: 10)
+        return padded(line, top: 14, bottom: 12)
+    }
+
+    private func nowSection() -> NSView {
+        let stack = NSStackView(views: [UseUIInterface.sectionHeader("Now"), nowTitle, nowDetail])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 3
+        stack.setCustomSpacing(7, after: stack.arrangedSubviews[0])
+        nowTitle.setAccessibilityRole(.staticText)
+        return padded(stack)
+    }
+
+    private func recentSection() -> NSView {
+        recentStack.orientation = .vertical
+        recentStack.alignment = .leading
+        recentStack.spacing = 2
+        let stack = NSStackView(views: [UseUIInterface.sectionHeader("Recent"), recentStack])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        recentStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return padded(stack, top: 12, bottom: 10)
+    }
+
+    private func settingsSection() -> NSView {
+        for control in [overlaySwitch, dedicatedWindowSwitch] {
+            control.controlSize = .mini
+            control.target = self
         }
+        overlaySwitch.action = #selector(overlaySwitched)
+        overlaySwitch.setAccessibilityLabel("Show agent pointer")
+        dedicatedWindowSwitch.action = #selector(dedicatedWindowSwitched)
+        dedicatedWindowSwitch.setAccessibilityLabel("Open agent tabs in their own window")
+        motionControl.controlSize = .small
+        motionControl.target = self
+        motionControl.action = #selector(motionChanged)
+        motionControl.setAccessibilityLabel("Pointer motion")
+
+        func setting(_ symbol: String, _ title: String, _ control: NSView) -> NSView {
+            let icon = UseUIInterface.symbol(symbol, size: 11.5)
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            return row([icon, UseUIInterface.label(title, size: 12.5), spacer(), control], spacing: 8)
+        }
+        let stack = NSStackView(views: [
+            setting("cursorarrow.rays", "Show agent pointer", overlaySwitch),
+            setting("macwindow.on.rectangle", "Agent tabs in their own window", dedicatedWindowSwitch),
+            setting("point.topleft.down.curvedto.point.bottomright.up", "Motion", motionControl),
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        for view in stack.arrangedSubviews { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        return padded(stack)
+    }
+
+    private func footer() -> NSView {
+        duplicateButton.toolTip = "Open another Live View"
+        duplicateButton.setAccessibilityLabel("Open another Live View")
+        liveViewButton.toolTip = "Show or hide the Live View of the window the agent controls"
+        quitButton.toolTip = "Quit this UseUI session"
+        quitAllButton.isHidden = true
+        return padded(row([liveViewButton, duplicateButton, spacer(), quitAllButton, quitButton], spacing: 6), top: 10, bottom: 12)
+    }
+
+    // MARK: State
+
+    func refreshSessionCount(_ count: Int) {
+        sessionCount = count
+        quitAllButton.isHidden = count <= 1
+        quitAllButton.toolTip = "Quit all \(count) UseUI sessions"
+        updateSessionLine()
     }
 
     func syncDedicatedWindow(_ enabled: Bool) {
         dedicatedWindowSwitch.state = enabled ? .on : .off
     }
 
-    func refresh(items: [ActivityTimelineItem], activeLabel: String?, accent: NSColor?) {
-        dot.layer?.backgroundColor = (accent ?? identity.accentColor).cgColor
-        statusSubtitle.stringValue = activeLabel ?? "Ready · Background control"
+    private func updateSessionLine() {
+        sessionLine.stringValue = sessionCount > 1
+            ? "Session \(identity.slot + 1) of \(sessionCount)"
+            : "Background control"
+    }
 
-        for view in timelineStack.arrangedSubviews {
-            timelineStack.removeArrangedSubview(view)
+    func refresh(items: [ActivityTimelineItem], activeLabel: String?, accent: NSColor?) {
+        updateSessionLine()
+        let working = activeLabel != nil
+        stateDot.color = working ? (accent ?? identity.accentColor) : UseUIInterface.fogDim
+        stateDot.pulsing = working
+        stateLabel.stringValue = working ? "Working" : "Idle"
+        stateLabel.textColor = working ? (accent ?? identity.accentColor) : UseUIInterface.fog
+
+        var history = items
+        if working, let first = items.first {
+            nowTitle.stringValue = activeLabel ?? first.label
+            nowDetail.stringValue = detailText(for: first)
+            history.removeFirst()
+        } else if let last = items.first {
+            nowTitle.stringValue = "Ready"
+            nowDetail.stringValue = "Last: \(last.label), \(UseUIInterface.relativeTime(since: last.timestamp)) ago"
+                .replacingOccurrences(of: "now ago", with: "just now")
+        } else {
+            nowTitle.stringValue = "Ready"
+            nowDetail.stringValue = "Waiting for your agent’s next request"
+        }
+
+        for view in recentStack.arrangedSubviews {
+            recentStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-
-        if items.isEmpty {
-            let empty = NSTextField(labelWithString: "No recent agent actions yet")
-            empty.font = .systemFont(ofSize: 11.5)
-            empty.textColor = UseUIBrand.slate
-            timelineStack.addArrangedSubview(empty)
+        guard !history.isEmpty else {
+            recentStack.addArrangedSubview(UseUIInterface.label("Nothing yet. Steps your agent takes appear here.", size: 12, color: UseUIInterface.fogDim))
             return
         }
-
-        for item in items.prefix(5) {
-            let icon = item.status == "error" ? "✕" : (item.status == "active" ? "●" : "✓")
-            let sourceTag: String
-            if item.source == "browser" {
-                sourceTag = "Chrome"
-            } else if item.source == "session" {
-                sourceTag = identity.label
-            } else {
-                sourceTag = item.detail ?? "macOS"
-            }
-            let row = NSTextField(labelWithString: "\(icon) \(item.label)  ·  \(sourceTag)")
-            row.font = .systemFont(ofSize: 11.5)
-            row.textColor = item.status == "error"
-                ? UseUIBrand.coral
-                : (item.status == "active" ? identity.accentColor : UseUIBrand.paper.withAlphaComponent(0.86))
-            row.lineBreakMode = .byTruncatingTail
-            row.maximumNumberOfLines = 1
-            timelineStack.addArrangedSubview(row)
+        for item in history.prefix(4) {
+            let view = activityRow(item)
+            recentStack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: recentStack.widthAnchor).isActive = true
         }
     }
+
+    private func detailText(for item: ActivityTimelineItem) -> String {
+        switch item.source {
+        case "browser": ["Browser", item.detail].compactMap { $0 }.joined(separator: " · ")
+        case "session": item.detail ?? identity.label
+        default: item.detail ?? "macOS app"
+        }
+    }
+
+    private func activityRow(_ item: ActivityTimelineItem) -> NSView {
+        let status = ActivityStatus(wire: item.status)
+        let symbol = switch item.source {
+        case "browser": "globe"
+        case "session": "flag.checkered"
+        default: "macwindow"
+        }
+        let title = UseUIInterface.label(item.label, size: 12.5, weight: .medium)
+        let detail = UseUIInterface.label(detailText(for: item), size: 11, color: UseUIInterface.fogDim)
+        let texts = NSStackView(views: [title, detail])
+        texts.orientation = .vertical
+        texts.alignment = .leading
+        texts.spacing = 0
+        texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let time = UseUIInterface.label(UseUIInterface.relativeTime(since: item.timestamp), size: 11, color: UseUIInterface.fogDim)
+        time.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let tag = StatusTag()
+        tag.set(status)
+        let line = row([UseUIInterface.iconTile(symbol, tint: status == .failed ? UseUIBrand.coral : UseUIInterface.fog),
+                        texts, spacer(), time, tag], spacing: 9)
+        line.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        line.setAccessibilityElement(true)
+        line.setAccessibilityRole(.group)
+        line.setAccessibilityLabel("\(item.label), \(detailText(for: item)), \(status.title)")
+        return line
+    }
+
+    // MARK: Actions
 
     @objc private func overlaySwitched() {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -628,26 +657,18 @@ private final class MenuBarPopoverController: NSViewController {
     }
 
     @objc private func liveViewClicked() {
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         onToggleLiveView()
     }
 
     @objc private func duplicateViewClicked() {
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         onDuplicateLiveView()
     }
 
-    @objc private func hideClicked() {
-        onHideOverlay()
-    }
-
     @objc private func quitClicked() {
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         onQuit()
     }
 
     @objc private func quitAllClicked() {
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         onQuitAll()
     }
 }

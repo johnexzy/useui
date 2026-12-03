@@ -61,10 +61,10 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     private let dotView = NSView()
     private let appLabel = NSTextField(labelWithString: "UseUI Live View")
     private let streamPicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let titleLabel = NSTextField(labelWithString: "Waiting for browser or native activity…")
-    private let statusLabel = NSTextField(labelWithString: "Standby")
-    private let duplicateButton = PillActionButton(title: "+ View")
-    private let jumpButton = PillActionButton(title: "Jump")
+    private let titleLabel = NSTextField(labelWithString: "Waiting for the agent’s next step")
+    private let statusLabel = NSTextField(labelWithString: "Idle")
+    private let duplicateButton = PillActionButton(title: "New view")
+    private let jumpButton = PillActionButton(title: "Go to")
     private let pauseButton = PillActionButton(title: "Pause")
 
     private var activeRecord: PreviewStreamRecord?
@@ -97,7 +97,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         self.onDuplicate = onDuplicate
         self.onSelectStream = onSelectStream
         self.onClosed = onClosed
-        self.window = PreviewWindow(title: isDuplicate ? "\(identity.label) · Pinned View" : "\(identity.label) Live View")
+        self.window = PreviewWindow(title: isDuplicate ? "\(identity.label) · Pinned" : "\(identity.label) Live View")
         self.image = PreviewImageView(accentColor: identity.accentColor, sessionLabel: identity.slot > 0 ? identity.label : nil)
         super.init()
 
@@ -129,11 +129,11 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         streamPicker.action = #selector(streamSelectionChanged)
         streamPicker.setAccessibilityLabel("Select stream to watch")
 
-        duplicateButton.setAccessibilityLabel("Duplicate live view into a new window")
+        duplicateButton.setAccessibilityLabel("Open another Live View")
         duplicateButton.target = self
         duplicateButton.action = #selector(duplicateClicked)
 
-        jumpButton.setAccessibilityLabel("Focus active window or tab")
+        jumpButton.setAccessibilityLabel("Bring the watched window or tab forward")
         jumpButton.target = self
         jumpButton.action = #selector(jumpToTarget)
 
@@ -218,7 +218,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
             applyRecord(record, forceRestart: true)
         } else {
             appLabel.stringValue = "\(identity.label) Live View"
-            titleLabel.stringValue = "Waiting for browser or native activity…"
+            titleLabel.stringValue = "Waiting for the agent’s next step"
             state = .standby
             image.showStandbyCard()
             updateStatus()
@@ -414,7 +414,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         let windowTitle = title.isEmpty ? "Window" : title
         appLabel.stringValue = app
         titleLabel.stringValue = target.sheetBounds == nil ? windowTitle : "\(windowTitle)  ·  Dialog"
-        jumpButton.title = "Jump"
+        jumpButton.title = "Go to"
         image.setAccessibilityLabel("Live view of \(windowTitle) in \(app)")
         image.hideBrowserCard()
         guard state != .paused, restartCapture else { return }
@@ -423,13 +423,13 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
 
     private func applyBrowserSource(_ browser: BrowserPreviewState) {
         clearActivity()
-        appLabel.stringValue = browser.dedicatedWindow ? "Chrome · Live" : "Chrome"
+        appLabel.stringValue = browser.dedicatedWindow ? "Browser · Agent window" : "Browser"
         if let host = shortHost(browser.url), !browser.title.isEmpty, !browser.title.contains(host) {
             titleLabel.stringValue = "\(browser.title)  ·  \(host)"
         } else {
             titleLabel.stringValue = browser.title
         }
-        jumpButton.title = browser.tabId != nil ? "Focus" : "Chrome"
+        jumpButton.title = browser.tabId != nil ? "Go to tab" : "Go to browser"
         image.setAccessibilityLabel("Browser live view: \(browser.title)")
 
         guard state != .paused else { return }
@@ -585,7 +585,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
 
     private func rebuildStreamMenu() {
         streamPicker.removeAllItems()
-        streamPicker.addItem(withTitle: "Follow Latest")
+        streamPicker.addItem(withTitle: "Follow latest")
         var selectedIndex = 0
         for (idx, record) in availableStreams.enumerated() {
             streamPicker.addItem(withTitle: record.displayName)
@@ -704,7 +704,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         let status: String
         switch state {
         case .standby:
-            status = "Standby"
+            status = "Idle"
             accent = UseUIBrand.slate
         case .connecting:
             status = "Connecting…"
@@ -833,8 +833,8 @@ private final class PreviewImageView: NSView {
     private let closingPulseRing = CAShapeLayer()
     private let closingCircle = CAShapeLayer()
     private let closingCheckmark = CAShapeLayer()
-    private let closingTitle = NSTextField(labelWithString: "Session Complete")
-    private let closingSubtitle = NSTextField(labelWithString: "Closing live view…")
+    private let closingTitle = NSTextField(labelWithString: "Session complete")
+    private let closingSubtitle = NSTextField(labelWithString: "Closing Live View…")
 
     private var viewport: CGRect?
     private var pixelSize = CGSize.zero
@@ -848,7 +848,7 @@ private final class PreviewImageView: NSView {
         self.sessionLabel = sessionLabel
         super.init(frame: .zero)
         if let sessionLabel, !sessionLabel.isEmpty {
-            closingTitle.stringValue = "\(sessionLabel) Complete"
+            closingTitle.stringValue = "\(sessionLabel) complete"
         }
         wantsLayer = true
         layer?.backgroundColor = NSColor(srgbRed: 11.0 / 255.0, green: 20.0 / 255.0, blue: 32.0 / 255.0, alpha: 1).cgColor
@@ -1088,11 +1088,11 @@ private final class PreviewImageView: NSView {
         let titleText: String
         switch outcome {
         case .completed:
-            titleText = sessionLabel.map { "\($0) Complete" } ?? "Session Complete"
+            titleText = sessionLabel.map { "\($0) complete" } ?? "Session complete"
         case .cancelled:
-            titleText = sessionLabel.map { "\($0) Cancelled" } ?? "Task Cancelled"
+            titleText = sessionLabel.map { "\($0) cancelled" } ?? "Task cancelled"
         case .failed:
-            titleText = sessionLabel.map { "\($0) Failed" } ?? "Task Failed"
+            titleText = sessionLabel.map { "\($0) failed" } ?? "Task failed"
         }
         closingTitle.stringValue = titleText
         let trimmedSummary = summary?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1101,7 +1101,7 @@ private final class PreviewImageView: NSView {
            trimmedSummary.caseInsensitiveCompare("Session complete") != .orderedSame {
             closingSubtitle.stringValue = trimmedSummary
         } else {
-            closingSubtitle.stringValue = "Closing live view…"
+            closingSubtitle.stringValue = "Closing Live View…"
         }
 
         markerGroup.removeAllAnimations()
@@ -1226,9 +1226,9 @@ private final class PreviewImageView: NSView {
         clearRows()
         contents.contents = nil
         markerGroup.isHidden = true
-        cardHeader.stringValue = "Ready to follow agent activity"
-        cardSubhead.stringValue = "Native macOS windows  ·  Chrome browser tabs"
-        cardHint.stringValue = "Click + View to watch multiple tabs or windows concurrently."
+        cardHeader.stringValue = "Ready when your agent is"
+        cardSubhead.stringValue = "Follows Mac app windows and browser tabs as the agent works"
+        cardHint.stringValue = "Use New view to watch another window or tab at the same time."
         cardStack.isHidden = false
     }
 
@@ -1239,23 +1239,19 @@ private final class PreviewImageView: NSView {
 
         if let pages = browser.pages, !pages.isEmpty {
             cardHeader.stringValue = browser.label
-            cardSubhead.stringValue = browser.phase == "active" ? "Parallel background read in progress" : "Parallel background read complete"
+            cardSubhead.stringValue = browser.phase == "active" ? "Reading \(pages.count) pages in background tabs" : "Read \(pages.count) pages in background tabs"
             for page in pages.prefix(6) {
-                let icon: String
-                let color: NSColor
-                if page.ok == true {
-                    icon = "✓"
-                    color = accentColor
-                } else if page.ok == false {
-                    icon = "✕"
-                    color = UseUIBrand.coral
-                } else {
-                    icon = "●"
-                    color = UseUIBrand.amber
-                }
+                let color: NSColor = page.ok == false ? UseUIBrand.coral : (page.ok == nil ? UseUIBrand.amber : accentColor)
                 let displayPath = shortPathOrTitle(page)
-                let timing = (page.elapsedMs ?? 0) > 0 ? String(format: "  ·  %.1fs", Double(page.elapsedMs!) / 1000.0) : (page.ok == nil ? "  ·  Reading…" : "")
-                let row = NSTextField(labelWithString: "\(icon)  \(displayPath)\(timing)")
+                let outcome: String
+                if page.ok == false {
+                    outcome = "Failed"
+                } else if page.ok == nil {
+                    outcome = "Reading…"
+                } else {
+                    outcome = (page.elapsedMs ?? 0) > 0 ? String(format: "%.1fs", Double(page.elapsedMs!) / 1000.0) : "Done"
+                }
+                let row = NSTextField(labelWithString: "\(displayPath)  ·  \(outcome)")
                 row.font = .systemFont(ofSize: 11.5)
                 row.textColor = page.ok == false ? UseUIBrand.coral : UseUIBrand.paper.withAlphaComponent(0.90)
                 if page.ok == nil { row.textColor = color }
@@ -1263,7 +1259,7 @@ private final class PreviewImageView: NSView {
                 row.maximumNumberOfLines = 1
                 cardRows.addArrangedSubview(row)
             }
-            cardHint.stringValue = "Use + View to duplicate & pin views, or enable Dedicated Live Window."
+            cardHint.stringValue = "New view pins this stream in its own window."
         } else {
             cardHeader.stringValue = browser.title
             cardSubhead.stringValue = browser.url ?? "Background tab"
@@ -1275,12 +1271,12 @@ private final class PreviewImageView: NSView {
                 body.lineBreakMode = .byTruncatingTail
                 cardRows.addArrangedSubview(body)
             } else {
-                let step = NSTextField(labelWithString: "●  \(browser.label)")
+                let step = NSTextField(labelWithString: browser.label)
                 step.font = .systemFont(ofSize: 11.5, weight: .medium)
                 step.textColor = accentColor
                 cardRows.addArrangedSubview(step)
             }
-            cardHint.stringValue = "Click Focus to jump to tab, or + View to watch another stream simultaneously."
+            cardHint.stringValue = "Go to tab brings it forward. New view watches another stream alongside."
         }
         cardStack.isHidden = false
     }

@@ -1,139 +1,163 @@
-const dot = document.getElementById("dot");
-const statusEl = document.getElementById("status");
-const extIdEl = document.getElementById("ext-id");
-const reconnectBtn = document.getElementById("reconnect");
-const pauseBtn = document.getElementById("pause-btn");
-const visualBtn = document.getElementById("visual-btn");
-const windowBtn = document.getElementById("window-btn");
-const closeTabsBtn = document.getElementById("close-tabs");
-const tabsList = document.getElementById("tabs-list");
-const activityList = document.getElementById("activity-list");
+const $ = (id) => document.getElementById(id);
+const stateEl = $("state");
+const stateLabel = $("state-label");
+const pauseBtn = $("pause-btn");
+const pauseLabel = $("pause-label");
+const visualSwitch = $("visual-switch");
+const windowSwitch = $("window-switch");
+const closeTabsBtn = $("close-tabs");
+const reconnectBtn = $("reconnect");
+const tabsList = $("tabs-list");
+const activityList = $("activity-list");
 
-extIdEl.textContent = chrome.runtime.id.slice(0, 14) + "…";
-extIdEl.title = chrome.runtime.id;
+document.querySelector(".header").title = `Extension ID: ${chrome.runtime.id}`;
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const GLOBE = [
+  ["circle", { cx: 6, cy: 6, r: 4.8, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }],
+  ["path", { d: "M1.2 6h9.6M6 1.2c1.6 1.6 1.6 8 0 9.6M6 1.2c-1.6 1.6-1.6 8 0 9.6", fill: "none", stroke: "currentColor", "stroke-width": 1.1 }],
+];
+
+function svg(shapes) {
+  const el = document.createElementNS(SVG_NS, "svg");
+  el.setAttribute("viewBox", "0 0 12 12");
+  el.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of shapes) {
+    const shape = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) shape.setAttribute(k, v);
+    el.appendChild(shape);
+  }
+  return el;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function timeAgo(ts) {
   const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
   if (sec < 5) return "now";
   if (sec < 60) return `${sec}s`;
-  return `${Math.floor(sec / 60)}m`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  return `${Math.floor(sec / 3600)}h`;
 }
 
+function host(url) {
+  try { return new URL(url).host.replace(/^www\./, ""); } catch { return ""; }
+}
+
+function empty(list, text) {
+  list.replaceChildren(el("div", "empty", text));
+}
+
+let tabsKey = "";
 function renderTabs(tabs) {
-  tabsList.textContent = "";
-  if (!tabs || tabs.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No active UseUI tabs";
-    tabsList.appendChild(empty);
-    closeTabsBtn.style.display = "none";
-    return;
-  }
-  closeTabsBtn.style.display = "inline-block";
-  for (const t of tabs) {
-    const row = document.createElement("div");
-    row.className = "item clickable";
-    const sdot = document.createElement("span");
-    sdot.className = "dot";
-    sdot.style.background = t.accent || "#66E9BC";
-    sdot.style.flexShrink = "0";
-    const main = document.createElement("span");
-    main.className = "item-main";
-    main.textContent = t.title || t.url || `Tab ${t.tabId}`;
-    const meta = document.createElement("span");
-    meta.className = "item-meta";
-    meta.textContent = t.sessionLabel && t.sessionLabel !== "UseUI" ? t.sessionLabel : (t.active ? "Active" : "Jump");
-    row.appendChild(sdot);
-    row.appendChild(main);
-    row.appendChild(meta);
+  closeTabsBtn.hidden = tabs.length === 0;
+  const key = JSON.stringify(tabs.map((t) => [t.tabId, t.title, t.url, t.active, t.sessionLabel, t.accent]));
+  if (key === tabsKey) return;
+  tabsKey = key;
+  if (tabs.length === 0) return empty(tabsList, "No agent tabs open");
+
+  tabsList.replaceChildren(...tabs.map((t) => {
+    const row = el("button", "row");
+    row.type = "button";
+    const dot = el("span", "accent");
+    dot.style.background = t.accent || "#66E9BC";
+    const tile = el("span", "tile");
+    tile.appendChild(dot);
+    const text = el("span", "text");
+    const domain = host(t.url);
+    text.append(el("b", "", t.title || domain || `Tab ${t.tabId}`));
+    const detail = [domain, t.sessionLabel && t.sessionLabel !== "UseUI" ? t.sessionLabel : ""].filter(Boolean).join(" · ");
+    text.append(el("small", "", detail || "Agent tab"));
+    row.append(tile, text, el("span", "meta", t.active ? "Visible" : "Show"));
+    row.setAttribute("aria-label", `Show tab ${t.title || domain}`);
     row.addEventListener("click", async () => {
       await chrome.runtime.sendMessage({ type: "useui_focus_tab", tabId: t.tabId });
       window.close();
     });
-    tabsList.appendChild(row);
-  }
+    return row;
+  }));
 }
 
-function renderActivity(entries) {
-  activityList.textContent = "";
-  if (!entries || entries.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "Waiting for agent activity…";
-    activityList.appendChild(empty);
-    return;
+let activityKey = "";
+const timeCells = new Map();
+function renderActivity(entries, connected) {
+  const list = entries.slice(0, 5);
+  const key = JSON.stringify([connected, ...list.map((e) => [e.id, e.label, e.inFlight, e.ok])]);
+  if (key !== activityKey) {
+    activityKey = key;
+    timeCells.clear();
+    if (list.length === 0) {
+      empty(activityList, connected
+        ? "Nothing yet. Steps your agent takes appear here."
+        : "Not connected. Start your agent, then reconnect.");
+    } else {
+      activityList.replaceChildren(...list.map((e) => {
+        const status = e.ok === false ? "failed" : e.inFlight ? "running" : "done";
+        const row = el("div", "row");
+        const tile = el("span", status === "failed" ? "tile failed" : "tile");
+        tile.appendChild(svg(GLOBE));
+        const text = el("span", "text");
+        text.append(el("b", "", e.label));
+        const time = el("span", "meta");
+        timeCells.set(time, e.ts);
+        const tag = el("span", `tag ${status}`, { running: "Running", done: "Done", failed: "Failed" }[status]);
+        row.append(tile, text, time, tag);
+        return row;
+      }));
+    }
   }
-  for (const e of entries.slice(0, 8)) {
-    const row = document.createElement("div");
-    row.className = "item";
-    const main = document.createElement("span");
-    main.className = "item-main";
-    const icon = e.ok === false ? "✕" : e.inFlight ? "●" : "✓";
-    main.textContent = `${icon} ${e.label}`;
-    const meta = document.createElement("span");
-    meta.className = "item-meta";
-    meta.textContent = timeAgo(e.ts);
-    row.appendChild(main);
-    row.appendChild(meta);
-    activityList.appendChild(row);
-  }
+  for (const [cell, ts] of timeCells) cell.textContent = timeAgo(ts);
+}
+
+function setState(state, label) {
+  stateEl.dataset.state = state;
+  stateLabel.textContent = label;
 }
 
 async function refresh() {
+  let res;
   try {
-    const res = await chrome.runtime.sendMessage({ type: "cua_bridge_status" });
-    dot.className = "dot";
-    if (res?.paused) {
-      dot.classList.add("paused");
-      statusEl.textContent = "Paused";
-    } else if (res?.connected) {
-      dot.classList.add("ok");
-      statusEl.textContent = res.inFlight > 0 ? `Working (${res.inFlight})` : "Connected";
-    } else {
-      dot.classList.add("err");
-      statusEl.textContent = "Disconnected";
-    }
-
-    pauseBtn.textContent = res?.paused ? "Resume Agent" : "Pause Agent";
-    pauseBtn.classList.toggle("primary", Boolean(res?.paused));
-
-    const vis = res?.visualEnabled !== false;
-    visualBtn.textContent = vis ? "Visuals: On" : "Visuals: Off";
-
-    const ded = Boolean(res?.dedicatedWindowEnabled);
-    windowBtn.textContent = ded ? "Live Window: Dedicated (Full Video)" : "Live Window: Current Chrome";
-    windowBtn.classList.toggle("primary", ded);
-
-    renderTabs(res?.agentTabs || []);
-    renderActivity(res?.recentActivity || []);
-  } catch (err) {
-    dot.className = "dot err";
-    statusEl.textContent = "Error";
+    res = await chrome.runtime.sendMessage({ type: "cua_bridge_status" });
+  } catch {
+    res = null;
   }
+
+  if (!res || !res.connected) setState("disconnected", "Disconnected");
+  else if (res.paused) setState("paused", "Paused");
+  else if (res.inFlight > 0) setState("working", res.inFlight > 1 ? `Working · ${res.inFlight}` : "Working");
+  else setState("connected", "Connected");
+
+  const paused = Boolean(res?.paused);
+  pauseLabel.textContent = paused ? "Resume agent" : "Pause agent";
+  pauseBtn.classList.toggle("primary", paused);
+  $("pause-icon").toggleAttribute("hidden", paused);
+  $("resume-icon").toggleAttribute("hidden", !paused);
+  pauseBtn.disabled = !res;
+
+  visualSwitch.setAttribute("aria-checked", String(res ? res.visualEnabled !== false : true));
+  windowSwitch.setAttribute("aria-checked", String(Boolean(res?.dedicatedWindowEnabled)));
+  visualSwitch.disabled = windowSwitch.disabled = !res;
+
+  renderTabs(res?.agentTabs || []);
+  renderActivity(res?.recentActivity || [], Boolean(res?.connected));
 }
 
-pauseBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "useui_toggle_pause" });
+async function send(type) {
+  try { await chrome.runtime.sendMessage({ type }); } catch {}
   refresh();
-});
+}
 
-visualBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "useui_toggle_visual" });
-  refresh();
-});
-
-windowBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "useui_toggle_dedicated_window" });
-  refresh();
-});
-
-closeTabsBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "useui_close_agent_tabs" });
-  refresh();
-});
-
+pauseBtn.addEventListener("click", () => send("useui_toggle_pause"));
+visualSwitch.addEventListener("click", () => send("useui_toggle_visual"));
+windowSwitch.addEventListener("click", () => send("useui_toggle_dedicated_window"));
+closeTabsBtn.addEventListener("click", () => send("useui_close_agent_tabs"));
 reconnectBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "cua_bridge_reconnect" });
+  try { await chrome.runtime.sendMessage({ type: "cua_bridge_reconnect" }); } catch {}
   setTimeout(refresh, 300);
 });
 

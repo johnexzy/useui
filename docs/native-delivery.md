@@ -9,13 +9,13 @@ daemon or replace the existing npm server.
 ## Install from a disk image
 
 Open the local review DMG and drag **UseUI.app** into
-**Applications**. Double-click the installed app and choose **Copy MCP
-Config**. Merge the copied server entry into your MCP client
+**Applications**. Double-click the installed app and, under **Connect your agent**, choose
+**Copy config**. Merge the copied server entry into your MCP client
 configuration and reconnect the client. The setup window uses the app's actual
 installed path and enables the activity badge and live preview. The MCP client
 launches the runtime when it connects.
 
-In Claude Code Desktop, use **Install Skill…** and select the folder
+In Claude Code Desktop, use **Claude Code skill → Choose project…** and select the folder
 you open as your local project. The setup window copies the bundled
 `useui` skill into that project's `.claude/skills/`
 directory. Start or reopen a local Code session in that folder and choose

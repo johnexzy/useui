@@ -70,10 +70,11 @@ See [docs/runtime.md](docs/runtime.md) and [docs/protocol.md](docs/protocol.md) 
    ```
    The DMG and `.sha256` checksum are written to `.artifacts/dmg-dist`.
 2. Open the DMG and drag **UseUI.app** into **Applications**.
-3. Open **UseUI.app** to:
-   - **Copy MCP Config** (automatically populated with `/Applications/UseUI.app/Contents/MacOS/useui` and an optional toggle for `--allow-foreground`),
-   - **Install Browser Bridge** (registers the Chrome Native Messaging manifest and stages the unpacked MV3 extension), and
-   - **Install Skill…** (copies `skills/useui` into a project's `.claude/skills/` folder for Claude Code Desktop).
+3. Open **UseUI.app** and follow its four steps:
+   - **Connect your agent → Copy config** (points at `/Applications/UseUI.app/Contents/MacOS/useui`; choose **Background only** or **Allow foreground** to add `--allow-foreground`),
+   - **Allow Accessibility → Open Settings** (grant it to the app that runs your agent),
+   - **Browser bridge → Install** (registers the Chrome Native Messaging manifest and stages the unpacked MV3 extension; shows **Installed** once present), and
+   - **Claude Code skill → Choose project…** (copies `skills/useui` into a project's `.claude/skills/` folder).
 
 For universal archive installation, code-signing checks, and v3 migration guidance, see [docs/native-delivery.md](docs/native-delivery.md).
 
@@ -118,7 +119,7 @@ Add `useui` to your MCP client configuration (Claude Desktop, Cursor, Windsurf, 
 
 ### Chromium Browser Accelerator Setup
 
-Register the Native Messaging host manifest and stage the unpacked extension from the CLI (or via **Install Browser Bridge** inside `UseUI.app`):
+Register the Native Messaging host manifest and stage the unpacked extension from the CLI (or via **Browser bridge → Install** inside `UseUI.app`):
 
 ```sh
 /Applications/UseUI.app/Contents/MacOS/useui --install-browser-bridge

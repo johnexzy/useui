@@ -174,6 +174,47 @@ enum UseUIBrand {
         return p
     }
 
+    /// Full-colour brand mark (Paper frame, Mint pointer) traced from brand/mark-mint.svg.
+    static func markImage(size: CGFloat, frameColor: NSColor = paper, pointerColor: NSColor = mint) -> NSImage {
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let scale = size / 64
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -18, y: -18)
+            let k: CGFloat = 4.418
+            let frame = NSBezierPath()
+            frame.move(to: CGPoint(x: 20, y: 45))
+            frame.line(to: CGPoint(x: 20, y: 32))
+            frame.curve(to: CGPoint(x: 28, y: 24), controlPoint1: CGPoint(x: 20, y: 32 - k), controlPoint2: CGPoint(x: 28 - k, y: 24))
+            frame.line(to: CGPoint(x: 48, y: 24))
+            frame.move(to: CGPoint(x: 80, y: 55))
+            frame.line(to: CGPoint(x: 80, y: 68))
+            frame.curve(to: CGPoint(x: 72, y: 76), controlPoint1: CGPoint(x: 80, y: 68 + k), controlPoint2: CGPoint(x: 72 + k, y: 76))
+            frame.line(to: CGPoint(x: 52, y: 76))
+            frame.lineWidth = 6
+            frame.lineCapStyle = .round
+            frame.lineJoinStyle = .round
+            frameColor.setStroke()
+            frame.stroke()
+
+            let pointer = NSBezierPath()
+            pointer.move(to: CGPoint(x: 38.6, y: 34.6))
+            pointer.line(to: CGPoint(x: 72.6, y: 49.4))
+            pointer.line(to: CGPoint(x: 58.7, y: 54.6))
+            pointer.line(to: CGPoint(x: 50.9, y: 67.6))
+            pointer.close()
+            pointer.lineWidth = 3.2
+            pointer.lineJoinStyle = .round
+            pointerColor.setFill()
+            pointerColor.setStroke()
+            pointer.fill()
+            pointer.stroke()
+            return true
+        }
+        image.accessibilityDescription = "UseUI"
+        return image
+    }
+
     /// Vector menu-bar icon reproducing UseUI's open-frame + pointer mark.
     static func menuBarIcon(activeAccent: NSColor? = nil) -> NSImage {
         let size = NSSize(width: 18, height: 18)
