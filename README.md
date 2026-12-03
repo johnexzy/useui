@@ -70,11 +70,11 @@ See [docs/runtime.md](docs/runtime.md) and [docs/protocol.md](docs/protocol.md) 
    ```
    The DMG and `.sha256` checksum are written to `.artifacts/dmg-dist`.
 2. Open the DMG and drag **UseUI.app** into **Applications**.
-3. Open **UseUI.app** and follow its four steps:
-   - **Connect your agent → Copy config** (points at `/Applications/UseUI.app/Contents/MacOS/useui`; choose **Background only** or **Allow foreground** to add `--allow-foreground`),
-   - **Allow Accessibility → Open Settings** (grant it to the app that runs your agent),
-   - **Browser bridge → Install** (registers the Chrome Native Messaging manifest and stages the unpacked MV3 extension; shows **Installed** once present), and
-   - **Claude Code skill → Choose project…** (copies `skills/useui` into a project's `.claude/skills/` folder).
+3. Open **UseUI.app**. It finds your MCP clients and browsers and shows what's already set up:
+   - **Connect your agent → Connect** adds UseUI to every detected client in one step: Claude Code (via `claude mcp add-json --scope user`), Claude Desktop, Cursor, Windsurf, VS Code and Antigravity. Other config files are merged in place with a timestamped `.useui-backup-…` copy alongside. Choose **Background only** or **Allow foreground** (adds `--allow-foreground`). **Copy config** covers any other client.
+   - **Allow Accessibility → Open Settings** names the apps that need it.
+   - **Browser extension**: the Native Messaging manifest and extension folder are installed automatically. **Open Chrome** opens the extensions page and shows the folder in Finder to drag in (Developer mode on). The step ticks once the extension connects.
+   - **Claude Code skill → Install** adds the `useui` skill to `~/.claude/skills` for all your projects.
 
 For universal archive installation, code-signing checks, and v3 migration guidance, see [docs/native-delivery.md](docs/native-delivery.md).
 
@@ -119,7 +119,7 @@ Add `useui` to your MCP client configuration (Claude Desktop, Cursor, Windsurf, 
 
 ### Chromium Browser Accelerator Setup
 
-Register the Native Messaging host manifest and stage the unpacked extension from the CLI (or via **Browser bridge → Install** inside `UseUI.app`):
+Register the Native Messaging host manifest and stage the unpacked extension from the CLI (`UseUI.app` also does this automatically each time it opens):
 
 ```sh
 /Applications/UseUI.app/Contents/MacOS/useui --install-browser-bridge

@@ -56,7 +56,7 @@ install -m 644 "$root/packaging/macos/Info.plist" "$plist"
 
 for architecture in arm64 x86_64; do
   xcrun --sdk macosx swiftc -O -parse-as-library -target "$architecture-apple-macosx13.0" \
-    "$root/packaging/macos/Setup.swift" -o "$temporary/useui-setup-$architecture"
+    "$root/packaging/macos/Setup.swift" "$root"/packaging/macos/SetupCore/*.swift -o "$temporary/useui-setup-$architecture"
 done
 xcrun lipo -create "$temporary/useui-setup-arm64" "$temporary/useui-setup-x86_64" -output "$executables/useui-setup"
 setup_architectures=$(xcrun lipo -archs "$executables/useui-setup")

@@ -51,17 +51,6 @@ struct UseUISetup {
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: options) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
-
-    /// True when a Native Messaging manifest for the bridge exists in any supported Chromium profile root.
-    static func browserBridgeInstalled() -> Bool {
-        let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        let roots = ["Google/Chrome", "BraveSoftware/Brave-Browser", "Chromium", "Arc/User Data", "Microsoft Edge"]
-        return roots.contains { root in
-            FileManager.default.fileExists(atPath: support
-                .appendingPathComponent(root)
-                .appendingPathComponent("NativeMessagingHosts/com.johnoba.useui.browser.json").path)
-        }
-    }
 }
 
 // MARK: - Look
@@ -76,6 +65,7 @@ private enum Palette {
     static let fogDim = NSColor(srgbRed: 108 / 255, green: 125 / 255, blue: 143 / 255, alpha: 1)
     static let mint = NSColor(srgbRed: 102 / 255, green: 233 / 255, blue: 188 / 255, alpha: 1)
     static let coral = NSColor(srgbRed: 242 / 255, green: 95 / 255, blue: 92 / 255, alpha: 1)
+    static let amber = NSColor(srgbRed: 245 / 255, green: 166 / 255, blue: 35 / 255, alpha: 1)
 
     static func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = paper,
                       wraps: Bool = false) -> NSTextField {
@@ -195,44 +185,53 @@ private final class StepBadge: NSView {
     }
 }
 
-/// One setup step: badge, title (with optional tag), description, and a single action on the right.
+/// One setup step: badge, title (with a short note), description, optional extra content, and one action on the right.
 private final class StepRow: NSView {
     let badge: StepBadge
     let detail: NSTextField
     let note = Palette.label("", size: 10.5, weight: .semibold, color: Palette.fog)
+    let action: PillButton?
 
-    init(number: Int, title: String, optional: Bool, detail text: String, action: NSView, extra: NSView? = nil) {
+    init(number: Int, title: String, note noteText: String = "", detail text: String, action: PillButton?, extra: NSView? = nil) {
         badge = StepBadge(number)
         detail = Palette.label(text, size: 12, color: Palette.fog, wraps: true)
+        self.action = action
         super.init(frame: .zero)
         let titleLabel = Palette.label(title, size: 13.5, weight: .semibold)
+        note.stringValue = noteText
         let titleRow = NSStackView(views: [titleLabel, note])
         titleRow.spacing = 8
-        note.isHidden = !optional
-        note.stringValue = optional ? "Optional" : ""
         var lines: [NSView] = [titleRow, detail]
         if let extra { lines.append(extra) }
         let texts = NSStackView(views: lines)
         texts.orientation = .vertical
         texts.alignment = .leading
         texts.spacing = 4
-        if extra != nil { texts.setCustomSpacing(10, after: detail) }
+        if extra != nil { texts.setCustomSpacing(12, after: detail) }
 
-        for view in [badge, texts, action] {
+        for view in [badge, texts] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        action.setContentHuggingPriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: leadingAnchor),
             badge.topAnchor.constraint(equalTo: topAnchor, constant: 1),
             texts.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 14),
             texts.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             texts.bottomAnchor.constraint(equalTo: bottomAnchor),
-            texts.trailingAnchor.constraint(lessThanOrEqualTo: action.leadingAnchor, constant: -20),
-            action.trailingAnchor.constraint(equalTo: trailingAnchor),
-            action.topAnchor.constraint(equalTo: topAnchor),
         ])
+        if let action {
+            action.translatesAutoresizingMaskIntoConstraints = false
+            action.setContentHuggingPriority(.required, for: .horizontal)
+            addSubview(action)
+            NSLayoutConstraint.activate([
+                texts.trailingAnchor.constraint(lessThanOrEqualTo: action.leadingAnchor, constant: -20),
+                action.trailingAnchor.constraint(equalTo: trailingAnchor),
+                action.topAnchor.constraint(equalTo: topAnchor),
+            ])
+        } else {
+            texts.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor).isActive = true
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Step \(number): \(title)")
@@ -241,27 +240,93 @@ private final class StepRow: NSView {
     required init?(coder: NSCoder) { nil }
 }
 
+/// One detected MCP client: icon, name and connection state.
+private final class ClientRow: NSStackView {
+    let client: ClientDescriptor
+    private let stateLabel = Palette.label("", size: 12, weight: .medium, color: Palette.fog)
+
+    init(client: ClientDescriptor, icon: NSImage) {
+        self.client = client
+        super.init(frame: .zero)
+        let image = NSImageView(image: icon)
+        image.translatesAutoresizingMaskIntoConstraints = false
+        image.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        image.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        image.contentTintColor = Palette.fog
+        image.setAccessibilityElement(false)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        for view in [image, Palette.label(client.name, size: 12.5, weight: .medium), spacer, stateLabel] { addArrangedSubview(view) }
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 9
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ state: ClientState, wantsForeground: Bool) {
+        switch state {
+        case .connected(let foreground) where foreground == wantsForeground:
+            stateLabel.stringValue = "Connected"
+            stateLabel.textColor = Palette.mint
+        case .connected(let foreground):
+            stateLabel.stringValue = foreground ? "Connected · foreground allowed" : "Connected · background only"
+            stateLabel.textColor = Palette.amber
+        case .outdated:
+            stateLabel.stringValue = "Uses another copy of UseUI"
+            stateLabel.textColor = Palette.amber
+        case .unreadable:
+            stateLabel.stringValue = "Config has comments · copy instead"
+            stateLabel.textColor = Palette.coral
+        case .notConnected:
+            stateLabel.stringValue = "Not connected"
+            stateLabel.textColor = Palette.fog
+        }
+        setAccessibilityLabel("\(client.name): \(stateLabel.stringValue)")
+    }
+}
+
+/// Text-only link button for secondary actions such as Copy config.
+private func linkButton(_ title: String, target: AnyObject, action: Selector) -> NSButton {
+    let button = NSButton(title: title, target: target, action: action)
+    button.isBordered = false
+    button.attributedTitle = NSAttributedString(string: title, attributes: [
+        .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+        .foregroundColor: Palette.mint,
+    ])
+    return button
+}
+
 // MARK: - Window
 
 @MainActor
 private final class SetupWindow: NSWindow, NSWindowDelegate {
-    private static let skillName = "useui"
     private static let accessibilitySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
     private let hostURL: URL?
+    private let env: SetupEnvironment
+    private let clients: [ClientDescriptor]
+    private let browsers: [BrowserApp]
+    private let bundledSkill = Bundle.main.url(forResource: "SKILL", withExtension: "md", subdirectory: "skills/useui")
 
     private let modeControl = NSSegmentedControl(labels: ["Background only", "Allow foreground"], trackingMode: .selectOne, target: nil, action: nil)
     private let modeNote = Palette.label("", size: 11.5, color: Palette.fogDim, wraps: true)
-    private let status = Palette.label("", size: 12, color: Palette.fog)
-    private var copyButton: PillButton!
-    private var bridgeButton: PillButton!
+    private let status = Palette.label("", size: 12, color: Palette.fog, wraps: true)
+    private var clientRows: [ClientRow] = []
     private var connectRow: StepRow!
     private var accessRow: StepRow!
-    private var bridgeRow: StepRow!
+    private var browserRow: StepRow!
     private var skillRow: StepRow!
+    private var refreshTimer: Timer?
+    private var busy = false
 
-    init(hostURL: URL?) {
+    init(hostURL: URL?, environment: SetupEnvironment? = nil) {
         self.hostURL = hostURL
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
+        env = environment ?? SetupEnvironment.current(hostPath: hostURL?.path ?? "")
+        clients = hostURL == nil ? [] : env.installedClients()
+        browsers = env.installedBrowsers()
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 640, height: 600),
                    styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         title = "UseUI"
         titleVisibility = .hidden
@@ -271,16 +336,32 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         isMovableByWindowBackground = true
         delegate = self
         isReleasedWhenClosed = false
+
+        // Keep the mode people already chose when UseUI is connected somewhere.
+        let existingForeground = clients.lazy.compactMap { client -> Bool? in
+            if case .connected(let foreground) = self.env.state(of: client) { return foreground }
+            return nil
+        }.first
+        modeControl.selectedSegment = existingForeground == true ? 1 : 0
+
         contentView = buildContent()
+        refresh()
         setContentSize(contentView!.fittingSize)
-        refreshBridgeState()
         if hostURL == nil { showStatus("The bundled MCP server is missing. Reinstall UseUI from the disk image.", isError: true) }
+        installBridgeQuietly()
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: self, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
     }
+
+    // MARK: Layout
 
     private func buildContent() -> NSView {
         let root = FillView(Palette.surface)
 
-        // Header
         let icon = NSImageView()
         if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") { icon.image = NSImage(contentsOf: url) }
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -291,45 +372,20 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).map { "Version \($0)" } ?? ""
         let versionLabel = Palette.label(version, size: 11.5, color: Palette.fogDim)
 
-        // Step 1: connect
-        modeControl.selectedSegment = 0
-        modeControl.target = self
-        modeControl.action = #selector(modeChanged)
-        modeControl.controlSize = .regular
-        modeControl.setAccessibilityLabel("Control mode")
-        modeNote.translatesAutoresizingMaskIntoConstraints = false
-        modeNote.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true // three lines, so switching modes never resizes the window
-        let modeStack = NSStackView(views: [modeControl, modeNote])
-        modeStack.orientation = .vertical
-        modeStack.alignment = .leading
-        modeStack.spacing = 6
-        copyButton = PillButton("Copy config", style: .primary, target: self, action: #selector(copyConfiguration))
-        copyButton.isEnabled = hostURL != nil
-        copyButton.keyEquivalent = "\r"
-        connectRow = StepRow(number: 1, title: "Connect your agent", optional: false,
-                             detail: "Paste the config into Claude Code, Claude Desktop, Cursor or any MCP client, then reconnect it.",
-                             action: copyButton, extra: modeStack)
-
-        // Step 2: Accessibility
-        accessRow = StepRow(number: 2, title: "Allow Accessibility", optional: false,
-                            detail: "Turn it on for the app that runs your agent: your terminal, editor or desktop client. Without it, UseUI can’t see or act on windows.",
+        connectRow = buildConnectStep()
+        accessRow = StepRow(number: 2, title: "Allow Accessibility", detail: accessibilityDetail(),
                             action: PillButton("Open Settings", style: .secondary, target: self, action: #selector(openAccessibility)))
-
-        // Step 3: browser bridge
-        bridgeButton = PillButton("Install", style: .secondary, target: self, action: #selector(installBrowserBridge))
-        bridgeButton.isEnabled = hostURL != nil
-        bridgeRow = StepRow(number: 3, title: "Browser bridge", optional: true,
-                            detail: "Drives Chrome, Brave, Arc and Edge in background tabs. After installing, load the extension from chrome://extensions with Developer mode on.",
-                            action: bridgeButton)
-
-        // Step 4: skill
-        skillRow = StepRow(number: 4, title: "Claude Code skill", optional: true,
-                           detail: "Teaches Claude Code the UseUI workflow in one project.",
-                           action: PillButton("Choose project…", style: .secondary, target: self, action: #selector(chooseSkillProject)))
+        browserRow = StepRow(number: 3, title: "Browser extension", note: "Optional", detail: "",
+                             action: browsers.isEmpty ? nil : PillButton("Open \(shortName(browsers[0]))", style: .secondary,
+                                                                        target: self, action: #selector(openExtensions)))
+        skillRow = StepRow(number: 4, title: "Claude Code skill", note: "Optional",
+                           detail: "Teaches Claude Code the UseUI workflow in every project.",
+                           action: PillButton("Install", style: .secondary, target: self, action: #selector(installSkill)))
 
         let done = PillButton("Done", style: .secondary, target: self, action: #selector(close))
         done.keyEquivalent = "\u{1b}"
-        status.lineBreakMode = .byTruncatingMiddle
+        status.preferredMaxLayoutWidth = 440
+        status.maximumNumberOfLines = 2
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let headerTexts = NSStackView(views: [heading, subheading])
@@ -341,7 +397,7 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         steps.orientation = .vertical
         steps.alignment = .leading
         steps.spacing = 0
-        for (index, row) in [connectRow!, accessRow!, bridgeRow!, skillRow!].enumerated() {
+        for (index, row) in [connectRow!, accessRow!, browserRow!, skillRow!].enumerated() {
             if index > 0 {
                 let rule = FillView(Palette.line)
                 rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
@@ -367,6 +423,7 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         card.addSubview(steps)
 
         NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 640),
             icon.topAnchor.constraint(equalTo: root.topAnchor, constant: 44),
             icon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 32),
             icon.widthAnchor.constraint(equalToConstant: 56),
@@ -392,24 +449,195 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
             status.centerYAnchor.constraint(equalTo: done.centerYAnchor),
             status.trailingAnchor.constraint(lessThanOrEqualTo: done.leadingAnchor, constant: -16),
         ])
-        modeChanged()
         return root
     }
 
+    private func buildConnectStep() -> StepRow {
+        modeControl.target = self
+        modeControl.action = #selector(modeChanged)
+        modeControl.setAccessibilityLabel("Control mode")
+        modeNote.translatesAutoresizingMaskIntoConstraints = false
+        modeNote.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true // three lines, so switching modes never resizes the window
+
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 8
+        clientRows = clients.map { ClientRow(client: $0, icon: icon(for: $0)) }
+        for row in clientRows {
+            list.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+        }
+        let copy = linkButton(clients.isEmpty ? "Copy config" : "Using another app? Copy config", target: self, action: #selector(copyConfiguration))
+        var views: [NSView] = clientRows.isEmpty ? [] : [list]
+        views += [modeControl, modeNote, copy]
+        let extra = NSStackView(views: views)
+        extra.orientation = .vertical
+        extra.alignment = .leading
+        extra.spacing = 6
+        if !clientRows.isEmpty {
+            extra.setCustomSpacing(14, after: list)
+            list.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        }
+        extra.setCustomSpacing(2, after: modeNote)
+
+        let detail = clients.isEmpty
+            ? "No supported apps found. Copy the config into your MCP client, then restart it."
+            : "Connect adds UseUI to the apps below. Restart each one afterwards."
+        let action = clients.isEmpty
+            ? PillButton("Copy config", style: .primary, target: self, action: #selector(copyConfiguration))
+            : PillButton("Connect", style: .primary, target: self, action: #selector(connectClients))
+        action.isEnabled = hostURL != nil
+        action.keyEquivalent = "\r"
+        return StepRow(number: 1, title: "Connect your agent", detail: detail, action: action, extra: extra)
+    }
+
+    private func icon(for client: ClientDescriptor) -> NSImage {
+        for app in client.apps {
+            for directory in env.applicationDirectories {
+                let url = directory.appendingPathComponent(app)
+                if FileManager.default.fileExists(atPath: url.path) { return NSWorkspace.shared.icon(forFile: url.path) }
+            }
+        }
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        return NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)?.withSymbolConfiguration(config) ?? NSImage()
+    }
+
+    private func shortName(_ browser: BrowserApp) -> String {
+        switch browser.name {
+        case "Google Chrome": "Chrome"
+        case "Brave Browser": "Brave"
+        case "Microsoft Edge": "Edge"
+        default: browser.name
+        }
+    }
+
+    private func accessibilityDetail() -> String {
+        var apps: [String] = []
+        for client in clients where !client.usesClaudeCLI && !apps.contains(client.permissionHolder) { apps.append(client.permissionHolder) }
+        let usesClaudeCode = clients.contains { $0.usesClaudeCLI }
+        var target = Self.list(apps)
+        if usesClaudeCode { target = apps.isEmpty ? "the terminal or app you run Claude Code in" : "\(target), and for the terminal or app you run Claude Code in" }
+        if target.isEmpty { target = "the app that runs your agent" }
+        return "Turn it on for \(target). Without it, UseUI can’t see or act on windows."
+    }
+
+    // MARK: State
+
     private var allowForeground: Bool { modeControl.selectedSegment == 1 }
 
+    /// Clients that still need Connect: not connected, pointing at another copy, or using the other mode.
+    private func pendingClients() -> [ClientDescriptor] {
+        clients.filter { client in
+            switch env.state(of: client) {
+            case .connected(let foreground): foreground != allowForeground
+            case .unreadable: false
+            case .notConnected, .outdated: true
+            }
+        }
+    }
+
+    private func refresh() {
+        guard !busy else { return }
+        var anyConnected = false
+        for row in clientRows {
+            let state = env.state(of: row.client)
+            row.show(state, wantsForeground: allowForeground)
+            if case .connected = state { anyConnected = true }
+        }
+        modeNote.stringValue = allowForeground
+            ? "The agent may ask for your pointer and keyboard on a single call, for file pickers or canvas. UseUI checks that you aren’t using them first and restores focus afterwards."
+            : "Everything happens through Accessibility and the browser extension. Requests for pointer or keyboard input are refused."
+
+        if !clients.isEmpty, let action = connectRow.action {
+            let pending = pendingClients()
+            connectRow.detail.stringValue = pending.isEmpty
+                ? "UseUI is connected to these apps. Restart any that were open when you connected."
+                : "Connect adds UseUI to the apps below. Restart each one afterwards."
+            let readable = clients.contains { env.state(of: $0) != .unreadable }
+            connectRow.badge.done = pending.isEmpty && readable
+            action.isEnabled = hostURL != nil && !pending.isEmpty
+            let needsAdding = pending.contains { env.state(of: $0) == .notConnected }
+            action.title = pending.isEmpty ? "Connected" : (needsAdding || !anyConnected ? "Connect" : "Update")
+        }
+
+        if env.extensionConnected() {
+            browserRow.badge.done = true
+            browserRow.note.stringValue = "Connected"
+            browserRow.note.textColor = Palette.mint
+            browserRow.detail.stringValue = "Running in your browser. Agents work in background tabs of your signed-in profile."
+            browserRow.action?.title = "Open \(browsers.first.map(shortName) ?? "browser")"
+        } else if browsers.isEmpty {
+            browserRow.badge.done = false
+            browserRow.note.stringValue = "Optional"
+            browserRow.detail.stringValue = "Works with Chrome, Arc, Brave and Edge. None is installed yet."
+        } else {
+            browserRow.badge.done = false
+            browserRow.note.stringValue = "Optional"
+            browserRow.note.textColor = Palette.fog
+            browserRow.detail.stringValue = "Lets agents work in background tabs of \(shortName(browsers[0])). Turn on Developer mode, then drag the UseUI folder from Finder onto the page."
+        }
+
+        if let bundledSkill {
+            let state = env.skillState(bundled: bundledSkill)
+            skillRow.badge.done = state == .installed
+            skillRow.note.stringValue = state == .installed ? "Installed" : "Optional"
+            skillRow.note.textColor = state == .installed ? Palette.mint : Palette.fog
+            skillRow.action?.isHidden = state == .installed
+            skillRow.action?.title = state == .outdated ? "Update" : "Install"
+        } else {
+            skillRow.action?.isEnabled = false
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
+        refreshTimer?.invalidate()
         NSApplication.shared.terminate(nil)
     }
 
+    // MARK: Actions
+
     @objc private func modeChanged() {
-        modeNote.stringValue = allowForeground
-            ? "The agent may ask for your pointer and keyboard on a single call, for file pickers or canvas. UseUI checks that you aren’t using them first and restores focus afterwards."
-            : "Everything happens through Accessibility and the browser bridge. Requests for pointer or keyboard input are refused."
-        if connectRow?.badge.done == true {
-            connectRow.badge.done = false
-            copyButton.title = "Copy config"
+        refresh()
+    }
+
+    @objc private func connectClients() {
+        let pending = pendingClients()
+        guard !pending.isEmpty else { return }
+        busy = true
+        connectRow.action?.isEnabled = false
+        connectRow.action?.title = "Connecting…"
+        let env = self.env
+        let foreground = allowForeground
+        Task.detached {
+            var connected: [String] = []
+            var failures: [String] = []
+            for client in pending {
+                do {
+                    try env.connect(client, allowForeground: foreground)
+                    connected.append(client.name)
+                } catch {
+                    failures.append("\(client.name) didn’t connect: \(error.localizedDescription)")
+                }
+            }
+            let names = connected
+            let firstFailure = failures.first
+            let total = connected.count + failures.count
+            await MainActor.run {
+                self.busy = false
+                self.refresh()
+                if let firstFailure {
+                    self.showStatus(names.isEmpty ? firstFailure : "Connected \(names.count) of \(total). \(firstFailure)", isError: true)
+                } else {
+                    let what = names.count > 2 ? "\(names.count) apps" : Self.list(names)
+                    self.showStatus("Connected \(what). Restart \(names.count == 1 ? "it" : "them") to load UseUI.")
+                }
+            }
         }
+    }
+
+    private static func list(_ names: [String]) -> String {
+        names.count <= 1 ? (names.first ?? "") : names.dropLast().joined(separator: ", ") + " and " + names.last!
     }
 
     @objc private func copyConfiguration() {
@@ -420,104 +648,53 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
             showStatus("The clipboard could not be updated.", isError: true)
             return
         }
-        connectRow.badge.done = true
-        copyButton.title = "Copy again"
-        showStatus(allowForeground ? "Copied. Foreground requests are allowed." : "Copied. Background only.")
+        showStatus("Config copied. Paste it into your MCP client’s settings, then restart it.")
     }
 
     @objc private func openAccessibility() {
         NSWorkspace.shared.open(Self.accessibilitySettings)
-        accessRow.badge.done = true
     }
 
-    private func refreshBridgeState() {
-        let installed = UseUISetup.browserBridgeInstalled()
-        bridgeRow.badge.done = installed
-        bridgeRow.note.stringValue = installed ? "Installed" : "Optional"
-        bridgeRow.note.textColor = installed ? Palette.mint : Palette.fog
-        bridgeButton.title = installed ? "Reinstall" : "Install"
+    /// Opens the extensions page in the detected browser and shows the extension folder in Finder, ready to drag.
+    @objc private func openExtensions() {
+        guard let browser = browsers.first else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        if let page = URL(string: "chrome://extensions") {
+            NSWorkspace.shared.open([page], withApplicationAt: browser.url, configuration: configuration)
+        }
+        let folder = env.stagedExtensionURL
+        if FileManager.default.fileExists(atPath: folder.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+            showStatus("Turn on Developer mode, then drag the selected folder onto the extensions page.")
+        } else {
+            showStatus("The extension folder isn’t ready yet. Reopen UseUI and try again.", isError: true)
+        }
     }
 
-    @objc private func installBrowserBridge() {
-        guard let hostURL else { return }
-        let process = Process()
-        process.executableURL = hostURL
-        process.arguments = ["--install-browser-bridge"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+    @objc private func installSkill() {
+        guard let bundledSkill else { return }
         do {
-            try process.run()
+            try env.installPersonalSkill(from: bundledSkill)
+            refresh()
+            showStatus("Skill installed for all your Claude Code projects.")
+        } catch {
+            showStatus("Could not install the skill: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// Registers the browser's native host and refreshes the extension folder on every launch, without a button.
+    private func installBridgeQuietly() {
+        guard let hostURL, !browsers.isEmpty else { return }
+        Task.detached {
+            let process = Process()
+            process.executableURL = hostURL
+            process.arguments = ["--install-browser-bridge"]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try? process.run()
             process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                showStatus("The bridge could not be installed (exit \(process.terminationStatus)).", isError: true)
-                return
-            }
-            refreshBridgeState()
-            let unpackedDir = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/UseUI/browser-extension")
-            if FileManager.default.fileExists(atPath: unpackedDir.path) {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(unpackedDir.path, forType: .string)
-                showStatus("Installed. Extension folder copied: in Load unpacked, press ⌘⇧G and paste.")
-            } else {
-                showStatus("Bridge installed.")
-            }
-        } catch {
-            showStatus("Could not run the bundled useui server.", isError: true)
-        }
-    }
-
-    @objc private func chooseSkillProject() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Install Skill"
-        panel.message = "Choose the folder you open as a project in Claude Code."
-        panel.beginSheetModal(for: self) { [weak self] response in
-            guard response == .OK, let project = panel.url else { return }
-            self?.installSkill(in: project)
-        }
-    }
-
-    private func installSkill(in project: URL) {
-        let skill = Self.skillName
-        guard let source = Bundle.main.url(forResource: "SKILL", withExtension: "md", subdirectory: "skills/\(skill)") else {
-            showStatus("The bundled Claude Code skill is missing.", isError: true)
-            return
-        }
-
-        let root = project.resolvingSymlinksInPath()
-        var directory = root
-        for component in [".claude", "skills", skill] {
-            directory = directory.appendingPathComponent(component, isDirectory: true).resolvingSymlinksInPath()
-            guard directory.pathComponents.starts(with: root.pathComponents) else {
-                showStatus("The skills folder points outside this project.", isError: true)
-                return
-            }
-        }
-
-        let files = FileManager.default
-        let destination = directory.appendingPathComponent("SKILL.md")
-        if files.fileExists(atPath: destination.path) {
-            if let existing = try? Data(contentsOf: destination),
-               let bundled = try? Data(contentsOf: source), existing == bundled {
-                skillRow.badge.done = true
-                showStatus("Already installed in \(project.lastPathComponent). Reopen the project in Claude Code.")
-            } else {
-                showStatus("\(project.lastPathComponent) already has a different useui skill. Nothing was changed.", isError: true)
-            }
-            return
-        }
-
-        do {
-            try files.createDirectory(at: directory, withIntermediateDirectories: true)
-            try files.copyItem(at: source, to: destination)
-            skillRow.badge.done = true
-            showStatus("Installed in \(project.lastPathComponent). Reopen the project in Claude Code.")
-        } catch {
-            showStatus("Could not install the skill in this project.", isError: true)
+            await MainActor.run { self.refresh() }
         }
     }
 
