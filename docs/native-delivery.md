@@ -28,7 +28,8 @@ and makes itself the process macOS holds responsible, which macOS attributes to
 UseUI.app, so Accessibility and Screen Recording are granted once to **UseUI**
 for every client. Setup's **Allow** button adds it to System Settings and opens
 the list. Because the app is ad-hoc signed, macOS treats each build as new:
-after an update, switch UseUI off and on again. The standalone archive runs
+after an update, choose **Allow** in Setup again, which clears the entry left by
+the old build. The standalone archive runs
 under the permissions of the app that launches it.
 
 Build the DMG and its SHA-256 checksum with:

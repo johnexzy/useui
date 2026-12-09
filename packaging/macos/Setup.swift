@@ -597,7 +597,7 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         action.isHidden = accessibility && screen
         action.title = accessibility ? "Allow recording" : "Allow"
         accessRow.detail.stringValue = switch (accessibility, screen) {
-        case (false, _): "Choose Allow, then switch on UseUI in Accessibility. One switch covers every app you connect. After an update, switch it off and on again."
+        case (false, _): "Choose Allow, then switch on UseUI in Accessibility. One switch covers every app you connect. After an update, choose Allow again."
         case (true, false): "Accessibility is on for every app you connect. Screen Recording is optional and adds screenshots, OCR and Live View."
         case (true, true): "Accessibility and Screen Recording are on for every app you connect."
         }
@@ -665,8 +665,12 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
     }
 
     /// Puts UseUI in the System Settings list (with the system prompt) and opens that list.
+    /// macOS ties each entry to the build that created it, and this app is ad-hoc signed, so an entry
+    /// left from an earlier build shows as on but no longer applies. Clearing it first means the switch
+    /// the person sees always belongs to this build.
     @objc private func allowAccess() {
         let accessibility = AXIsProcessTrusted()
+        Self.resetPermission(accessibility ? "ScreenCapture" : "Accessibility")
         if accessibility {
             _ = CGRequestScreenCaptureAccess()
         } else {
@@ -674,6 +678,18 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         }
         NSWorkspace.shared.open(accessibility ? Self.screenRecordingSettings : Self.accessibilitySettings)
         showStatus("Switch on UseUI in \(accessibility ? "Screen & System Audio Recording" : "Accessibility"). This window updates when it’s on.")
+    }
+
+    /// Removes UseUI's own entry for one privacy service. Needs no admin rights for the app's own bundle ID.
+    private static func resetPermission(_ service: String) {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", service, bundleID]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
     }
 
     /// Opens the extensions page in the detected browser and shows the extension folder in Finder, ready to drag.
