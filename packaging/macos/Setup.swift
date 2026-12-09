@@ -310,6 +310,9 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
     private let env: SetupEnvironment
     private let clients: [ClientDescriptor]
     private let browsers: [BrowserApp]
+    /// The Chrome Web Store page, once the release build knows the store item's ID.
+    private let storeListing = (Bundle.main.object(forInfoDictionaryKey: "UseUIStoreExtensionID") as? String)
+        .flatMap { URL(string: "https://chromewebstore.google.com/detail/\($0)") }
     private let bundledSkill = Bundle.main.url(forResource: "SKILL", withExtension: "md", subdirectory: "skills/useui")
 
     private let modeControl = NSSegmentedControl(labels: ["Background only", "Allow foreground"], trackingMode: .selectOne, target: nil, action: nil)
@@ -321,6 +324,8 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
     private var browserRow: StepRow!
     private var skillRow: StepRow!
     private var refreshTimer: Timer?
+    private var update: AvailableUpdate?
+    private lazy var updateLink = linkButton("", target: self, action: #selector(openUpdate))
     private var busy = false
 
     init(hostURL: URL?, environment: SetupEnvironment? = nil) {
@@ -351,6 +356,7 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         setContentSize(contentView!.fittingSize)
         if hostURL == nil { showStatus("The bundled MCP server is missing. Reinstall UseUI from the disk image.", isError: true) }
         installBridgeQuietly()
+        checkForUpdate()
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: self, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -373,12 +379,13 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
                                        size: 13, color: Palette.fog, wraps: true)
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).map { "Version \($0)" } ?? ""
         let versionLabel = Palette.label(version, size: 11.5, color: Palette.fogDim)
+        updateLink.isHidden = true
 
         connectRow = buildConnectStep()
         accessRow = StepRow(number: 2, title: "Allow UseUI", detail: "",
                             action: PillButton("Allow", style: .secondary, target: self, action: #selector(allowAccess)))
         browserRow = StepRow(number: 3, title: "Browser extension", note: "Optional", detail: "",
-                             action: browsers.isEmpty ? nil : PillButton("Open \(shortName(browsers[0]))", style: .secondary,
+                             action: browsers.isEmpty ? nil : PillButton("\(storeListing == nil ? "Open" : "Add to") \(shortName(browsers[0]))", style: .secondary,
                                                                         target: self, action: #selector(openExtensions)))
         skillRow = StepRow(number: 4, title: "Claude Code skill", note: "Optional",
                            detail: "Teaches Claude Code the UseUI workflow in every project.",
@@ -418,10 +425,10 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         card.layer?.borderWidth = 1
         card.layer?.borderColor = Palette.line.cgColor
 
-        for view in [icon, headerTexts, versionLabel, card, steps, status, done] {
+        for view in [icon, headerTexts, versionLabel, updateLink, card, steps, status, done] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }
-        for view in [icon, headerTexts, versionLabel, card, status, done] { root.addSubview(view) }
+        for view in [icon, headerTexts, versionLabel, updateLink, card, status, done] { root.addSubview(view) }
         card.addSubview(steps)
 
         NSLayoutConstraint.activate([
@@ -435,6 +442,8 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
             headerTexts.trailingAnchor.constraint(lessThanOrEqualTo: versionLabel.leadingAnchor, constant: -16),
             versionLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -32),
             versionLabel.firstBaselineAnchor.constraint(equalTo: heading.firstBaselineAnchor),
+            updateLink.trailingAnchor.constraint(equalTo: versionLabel.trailingAnchor),
+            updateLink.topAnchor.constraint(equalTo: versionLabel.bottomAnchor, constant: 4),
 
             card.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 26),
             card.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
@@ -569,7 +578,9 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
             browserRow.badge.done = false
             browserRow.note.stringValue = "Optional"
             browserRow.note.textColor = Palette.fog
-            browserRow.detail.stringValue = "Lets agents work in background tabs of \(shortName(browsers[0])). Turn on Developer mode, then drag the UseUI folder from Finder onto the page."
+            browserRow.detail.stringValue = storeListing == nil
+                ? "Lets agents work in background tabs of \(shortName(browsers[0])). Turn on Developer mode, then drag the UseUI folder from Finder onto the page."
+                : "Lets agents work in background tabs of \(shortName(browsers[0])). Add it from the Chrome Web Store."
         }
 
         if let bundledSkill {
@@ -700,11 +711,36 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         process.waitUntilExit()
     }
 
+    /// Shows "Version X available" when GitHub has a newer native release. One request per launch.
+    private func checkForUpdate() {
+        guard let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: AvailableUpdate.latestRelease),
+                  let update = AvailableUpdate.parse(data, current: current) else { return }
+            self.update = update
+            updateLink.attributedTitle = NSAttributedString(string: "Version \(update.version) available", attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                .foregroundColor: Palette.mint,
+            ])
+            updateLink.isHidden = false
+        }
+    }
+
+    @objc private func openUpdate() {
+        guard let update else { return }
+        NSWorkspace.shared.open(update.page)
+    }
+
     /// Opens the extensions page in the detected browser and shows the extension folder in Finder, ready to drag.
     @objc private func openExtensions() {
         guard let browser = browsers.first else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        if let storeListing, !env.extensionConnected() {
+            NSWorkspace.shared.open([storeListing], withApplicationAt: browser.url, configuration: configuration)
+            showStatus("Choose Add to Chrome on the store page. This window updates when it connects.")
+            return
+        }
         if let page = URL(string: "chrome://extensions") {
             NSWorkspace.shared.open([page], withApplicationAt: browser.url, configuration: configuration)
         }

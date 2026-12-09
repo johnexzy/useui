@@ -45,6 +45,24 @@ enum ClientState: Equatable, Sendable {
     case unreadable
 }
 
+/// A newer UseUI release, read from the `native-vX.Y.Z` tag the release workflow publishes on GitHub.
+struct AvailableUpdate: Equatable, Sendable {
+    static let latestRelease = URL(string: "https://api.github.com/repos/johnexzy/useui/releases/latest")!
+
+    let version: String
+    let page: URL
+
+    /// The release in a `releases/latest` response, when it is newer than `current`.
+    static func parse(_ data: Data, current: String) -> AvailableUpdate? {
+        guard let release = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let tag = release["tag_name"] as? String, tag.hasPrefix("native-v"),
+              let page = (release["html_url"] as? String).flatMap(URL.init(string:)) else { return nil }
+        let version = String(tag.dropFirst("native-v".count))
+        guard version.compare(current, options: .numeric) == .orderedDescending else { return nil }
+        return AvailableUpdate(version: version, page: page)
+    }
+}
+
 enum SkillState: Equatable, Sendable { case notInstalled, installed, outdated }
 
 struct BrowserApp: Equatable, Sendable {

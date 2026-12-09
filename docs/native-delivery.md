@@ -40,8 +40,10 @@ sh scripts/package-dmg.sh
 
 The default output directory is `.artifacts/dmg-dist`. The script also accepts a
 different output directory. The image and its app are intended for local
-review. The app is ad-hoc signed. Public distribution requires a Developer ID
-Application identity and [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+review and is ad-hoc signed by default. With `USEUI_SIGN_IDENTITY` and
+`USEUI_NOTARY_PROFILE` set, the script signs with a Developer ID and the
+hardened runtime, then notarizes and staples the image. See
+[release.md](release.md).
 
 ## Supported targets and evidence
 

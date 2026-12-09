@@ -131,7 +131,7 @@ Then open `chrome://extensions` (or `brave://extensions`, `arc://extensions`, `e
 
 ## macOS Permissions & Privacy
 
-Only grant the permissions needed by the features you use. Inside `UseUI.app` the runtime disclaims responsibility at launch, so macOS attributes its permissions to **UseUI** itself, whichever client starts it. The app is ad-hoc signed, so macOS treats each new build as a new app: after an update, choose **Allow** in Setup again. It clears the entry left by the old build, which System Settings still shows as on but which no longer applies. A standalone archive or a source build still runs under the permissions of the app that launches it (your terminal, IDE, or desktop client):
+Only grant the permissions needed by the features you use. Inside `UseUI.app` the runtime disclaims responsibility at launch, so macOS attributes its permissions to **UseUI** itself, whichever client starts it. A local build is ad-hoc signed, so macOS treats each new build as a new app: after an update, choose **Allow** in Setup again. It clears the entry left by the old build, which System Settings still shows as on but which no longer applies. Release builds signed with a Developer ID keep their permissions across updates; see [docs/release.md](docs/release.md). A standalone archive or a source build still runs under the permissions of the app that launches it (your terminal, IDE, or desktop client):
 
 1. **Accessibility**: Required for semantic observation and background AX actions. Does not require Screen Recording.
 2. **Screen & System Audio Recording** (macOS 14+): Required only for `observe(includeScreenshot: true)` / `observe(includeOcr: true)`, `waitFor(ocrContains)`, and `USEUI_LIVE_PREVIEW=1`.

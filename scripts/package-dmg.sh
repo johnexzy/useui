@@ -1,6 +1,18 @@
 #!/bin/sh
-# Build a drag-and-drop review disk image for the standalone native server.
+# Build a drag-and-drop disk image for the standalone native server.
+#
+# Ad-hoc signed by default. For a release, set:
+#   USEUI_SIGN_IDENTITY        "Developer ID Application: Name (TEAMID)"; signs with hardened runtime
+#   USEUI_NOTARY_PROFILE       a `notarytool store-credentials` profile; notarizes and staples the image
+#   USEUI_STORE_EXTENSION_ID   the Chrome Web Store item ID; Setup offers "Add to Chrome"
 set -eu
+identity=${USEUI_SIGN_IDENTITY:--}
+notary_profile=${USEUI_NOTARY_PROFILE:-}
+store_extension_id=${USEUI_STORE_EXTENSION_ID:-}
+if [ -n "$notary_profile" ] && [ "$identity" = - ]; then
+  printf '%s\n' "Notarization needs a Developer ID: set USEUI_SIGN_IDENTITY too." >&2
+  exit 1
+fi
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 output=${1:-"$root/.artifacts/dmg-dist"}
@@ -52,6 +64,9 @@ plist="$bundle/Contents/Info.plist"
 install -m 644 "$root/packaging/macos/Info.plist" "$plist"
 /usr/bin/plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 /usr/bin/plutil -insert CFBundleVersion -string "$version" "$plist"
+if [ -n "$store_extension_id" ]; then
+  /usr/bin/plutil -insert UseUIStoreExtensionID -string "$store_extension_id" "$plist"
+fi
 /usr/bin/plutil -lint "$plist"
 
 for architecture in arm64 x86_64; do
@@ -66,11 +81,30 @@ case "$setup_architectures" in
     printf '%s\n' "Unexpected setup architectures: $setup_architectures" >&2
     exit 1 ;;
 esac
-codesign --force --sign - --timestamp=none "$bundle"
+# A Developer ID gives UseUI a stable identity, so macOS keeps its permissions across updates.
+if [ "$identity" = - ]; then
+  sign() { codesign --force --sign - --timestamp=none "$@"; }
+else
+  sign() { codesign --force --sign "$identity" --timestamp --options runtime "$@"; }
+fi
+for binary in useui useui-runtime; do
+  sign --identifier "com.johnoba.useui.$binary" "$executables/$binary"
+done
+sign "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
 
 ln -s /Applications "$stage/Applications"
 hdiutil create -srcfolder "$stage" -volname "$app_name" -fs HFS+ -format UDZO "$temporary/$image_name"
+if [ "$identity" != - ]; then
+  codesign --force --sign "$identity" --timestamp "$temporary/$image_name"
+fi
+if [ -n "$notary_profile" ]; then
+  xcrun notarytool submit "$temporary/$image_name" --keychain-profile "$notary_profile" --wait \
+    --output-format json > "$temporary/notary.json"
+  python3 -c 'import json, sys; result = json.load(open(sys.argv[1])); print("Notarization:", result["status"], result["id"]); sys.exit(result["status"] != "Accepted")' "$temporary/notary.json"
+  xcrun stapler staple "$temporary/$image_name"
+  spctl --assess --type open --context context:primary-signature --verbose "$temporary/$image_name"
+fi
 hdiutil verify "$temporary/$image_name"
 (
   cd "$temporary"

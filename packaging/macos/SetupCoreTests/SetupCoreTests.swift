@@ -135,4 +135,16 @@ final class SetupCoreTests: XCTestCase {
         XCTAssertEqual(Darwin.listen(fd, 1), 0)
         XCTAssertTrue(env.extensionConnected())
     }
+
+    func testUpdateIsOfferedOnlyForANewerNativeRelease() {
+        func release(_ tag: String) -> Data {
+            Data(#"{"tag_name":"\#(tag)","html_url":"https://github.com/johnexzy/useui/releases/tag/\#(tag)"}"#.utf8)
+        }
+        XCTAssertEqual(AvailableUpdate.parse(release("native-v1.10.0"), current: "1.9.2"),
+                       AvailableUpdate(version: "1.10.0", page: URL(string: "https://github.com/johnexzy/useui/releases/tag/native-v1.10.0")!))
+        XCTAssertNil(AvailableUpdate.parse(release("native-v1.1.0"), current: "1.1.0"))
+        XCTAssertNil(AvailableUpdate.parse(release("native-v1.0.9"), current: "1.1.0"))
+        XCTAssertNil(AvailableUpdate.parse(release("v3.0.2"), current: "1.1.0"))
+        XCTAssertNil(AvailableUpdate.parse(Data("not json".utf8), current: "1.1.0"))
+    }
 }
