@@ -45,47 +45,6 @@ enum ClientState: Equatable, Sendable {
     case unreadable
 }
 
-/// What UseUI Agent holds in System Settings › Privacy & Security. The runtime ships as its own
-/// app inside UseUI.app, so these grants cover every MCP client that starts it.
-struct AgentPermissions: Decodable, Equatable, Sendable {
-    var accessibility: Bool
-    var screenRecording: Bool
-
-    enum Request: String, Sendable {
-        case accessibility = "--request-accessibility"
-        case screenRecording = "--request-screen-recording"
-    }
-
-    /// `Contents/Helpers/UseUI Agent.app` next to the `useui` server in `Contents/MacOS`.
-    static func agentExecutable(nextTo host: URL) -> URL {
-        host.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Helpers/UseUI Agent.app/Contents/MacOS/useui-runtime")
-    }
-
-    /// Asks the agent itself, since only it knows what macOS granted to it.
-    static func read(agent: URL) -> AgentPermissions? {
-        try? JSONDecoder().decode(AgentPermissions.self, from: run(agent, "--permissions"))
-    }
-
-    /// Adds UseUI Agent to the System Settings list and shows the system prompt.
-    static func request(_ request: Request, agent: URL) {
-        _ = run(agent, request.rawValue)
-    }
-
-    private static func run(_ agent: URL, _ argument: String) -> Data {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = agent
-        process.arguments = [argument]
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return Data() }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return data
-    }
-}
-
 enum SkillState: Equatable, Sendable { case notInstalled, installed, outdated }
 
 struct BrowserApp: Equatable, Sendable {

@@ -23,14 +23,13 @@ Claude Code can also choose the skill when relevant.
 [Claude Code Desktop skills](https://code.claude.com/docs/en/desktop#use-skills)
 
 The command in the copied configuration is typically
-`/Applications/UseUI.app/Contents/MacOS/useui`. The runtime ships inside the
-app as `Contents/Helpers/UseUI Agent.app` and makes itself the process macOS
-holds responsible, so Accessibility and Screen Recording are granted once to
-**UseUI Agent** for every client. Setup's **Allow** button adds it to System
-Settings and opens the list. Because the app is ad-hoc signed, macOS treats each
-build as new: after an update, switch UseUI Agent off and on again. The
-standalone archive keeps the sibling `bin/useui-runtime` and runs under the
-permissions of the app that launches it.
+`/Applications/UseUI.app/Contents/MacOS/useui`. The runtime ships next to it
+and makes itself the process macOS holds responsible, which macOS attributes to
+UseUI.app, so Accessibility and Screen Recording are granted once to **UseUI**
+for every client. Setup's **Allow** button adds it to System Settings and opens
+the list. Because the app is ad-hoc signed, macOS treats each build as new:
+after an update, switch UseUI off and on again. The standalone archive runs
+under the permissions of the app that launches it.
 
 Build the DMG and its SHA-256 checksum with:
 

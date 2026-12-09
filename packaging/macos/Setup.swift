@@ -307,10 +307,6 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
     private static let accessibilitySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
     private static let screenRecordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
     private let hostURL: URL?
-    /// UseUI Agent.app holds Accessibility and Screen Recording for every connected client.
-    private let agentURL: URL?
-    private var permissions: AgentPermissions?
-    private var checkingPermissions = false
     private let env: SetupEnvironment
     private let clients: [ClientDescriptor]
     private let browsers: [BrowserApp]
@@ -329,7 +325,6 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
 
     init(hostURL: URL?, environment: SetupEnvironment? = nil) {
         self.hostURL = hostURL
-        agentURL = hostURL.map(AgentPermissions.agentExecutable).flatMap { FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil }
         env = environment ?? SetupEnvironment.current(hostPath: hostURL?.path ?? "")
         clients = hostURL == nil ? [] : env.installedClients()
         browsers = env.installedBrowsers()
@@ -380,7 +375,7 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         let versionLabel = Palette.label(version, size: 11.5, color: Palette.fogDim)
 
         connectRow = buildConnectStep()
-        accessRow = StepRow(number: 2, title: "Allow UseUI Agent", detail: "",
+        accessRow = StepRow(number: 2, title: "Allow UseUI", detail: "",
                             action: PillButton("Allow", style: .secondary, target: self, action: #selector(allowAccess)))
         browserRow = StepRow(number: 3, title: "Browser extension", note: "Optional", detail: "",
                              action: browsers.isEmpty ? nil : PillButton("Open \(shortName(browsers[0]))", style: .secondary,
@@ -559,7 +554,6 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         }
 
         showAccess()
-        checkPermissions()
 
         if env.extensionConnected() {
             browserRow.badge.done = true
@@ -590,39 +584,22 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         }
     }
 
+    /// The runtime runs inside UseUI.app and answers to macOS for itself, so the grants macOS holds
+    /// for UseUI cover every connected client. This window shares that identity and checks them directly.
     private func showAccess() {
         guard let action = accessRow.action else { return }
-        guard agentURL != nil else {
-            accessRow.detail.stringValue = "UseUI Agent is missing. Reinstall UseUI from the disk image."
-            action.isEnabled = false
-            return
-        }
-        let accessibility = permissions?.accessibility == true
-        let screen = permissions?.screenRecording == true
+        let accessibility = AXIsProcessTrusted()
+        // macOS reports a new Screen Recording grant only after a relaunch; Settings offers Quit & Reopen.
+        let screen = CGPreflightScreenCaptureAccess()
         accessRow.badge.done = accessibility
         accessRow.note.stringValue = accessibility ? "Allowed" : ""
         accessRow.note.textColor = Palette.mint
         action.isHidden = accessibility && screen
         action.title = accessibility ? "Allow recording" : "Allow"
         accessRow.detail.stringValue = switch (accessibility, screen) {
-        case (false, _): "Choose Allow, then switch on UseUI Agent in Accessibility. One switch covers every app you connect. After an update, switch it off and on again."
+        case (false, _): "Choose Allow, then switch on UseUI in Accessibility. One switch covers every app you connect. After an update, switch it off and on again."
         case (true, false): "Accessibility is on for every app you connect. Screen Recording is optional and adds screenshots, OCR and Live View."
         case (true, true): "Accessibility and Screen Recording are on for every app you connect."
-        }
-    }
-
-    /// Asks UseUI Agent what macOS granted it, off the main thread.
-    private func checkPermissions() {
-        guard let agentURL, !checkingPermissions else { return }
-        checkingPermissions = true
-        Task.detached {
-            let value = AgentPermissions.read(agent: agentURL)
-            await MainActor.run {
-                self.checkingPermissions = false
-                guard value != self.permissions else { return }
-                self.permissions = value
-                self.showAccess()
-            }
         }
     }
 
@@ -687,17 +664,16 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
         showStatus("Config copied. Paste it into your MCP client’s settings, then restart it.")
     }
 
-    /// Puts UseUI Agent in the System Settings list (with the system prompt) and opens that list.
+    /// Puts UseUI in the System Settings list (with the system prompt) and opens that list.
     @objc private func allowAccess() {
-        guard let agentURL else { return }
-        let accessibility = permissions?.accessibility == true
-        Task.detached {
-            AgentPermissions.request(accessibility ? .screenRecording : .accessibility, agent: agentURL)
-            await MainActor.run {
-                NSWorkspace.shared.open(accessibility ? Self.screenRecordingSettings : Self.accessibilitySettings)
-                self.showStatus("Switch on UseUI Agent in \(accessibility ? "Screen & System Audio Recording" : "Accessibility"). This window updates when it’s on.")
-            }
+        let accessibility = AXIsProcessTrusted()
+        if accessibility {
+            _ = CGRequestScreenCaptureAccess()
+        } else {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
+        NSWorkspace.shared.open(accessibility ? Self.screenRecordingSettings : Self.accessibilitySettings)
+        showStatus("Switch on UseUI in \(accessibility ? "Screen & System Audio Recording" : "Accessibility"). This window updates when it’s on.")
     }
 
     /// Opens the extensions page in the detected browser and shows the extension folder in Finder, ready to drag.

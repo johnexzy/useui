@@ -81,12 +81,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // MCP clients may launch a symlink outside the archive. Resolve its real
     // location before selecting the sibling helper, independently of cwd/PATH.
     let self_exe = std::env::current_exe()?.canonicalize()?;
-    // Inside UseUI.app the runtime is its own app, so macOS grants permissions to it once.
-    let mut helper = self_exe
-        .parent()
-        .map(|dir| dir.join("../Helpers/UseUI Agent.app/Contents/MacOS/useui-runtime"))
-        .and_then(|agent| agent.canonicalize().ok())
-        .unwrap_or_else(|| self_exe.with_file_name("useui-runtime"));
+    let mut helper = self_exe.with_file_name("useui-runtime");
     let mut mode = ExecutionMode::BackgroundRequired;
     let mut args = raw_args.into_iter();
     while let Some(arg) = args.next() {
