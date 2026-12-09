@@ -219,7 +219,7 @@ final class PulseDot: NSView {
 final class UseUIButton: NSButton {
     enum Style { case primary, secondary, quiet, destructive }
     private let style: Style
-    private let symbolName: String?
+    var symbolName: String? { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
 
     init(title: String, symbol: String? = nil, style: Style, target: AnyObject?, action: Selector) {
         self.style = style
@@ -236,6 +236,10 @@ final class UseUIButton: NSButton {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : 0.35 } }
+
+    override var title: String { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
 
     private var titleFont: NSFont { .systemFont(ofSize: 12, weight: style == .primary ? .semibold : .medium) }
 

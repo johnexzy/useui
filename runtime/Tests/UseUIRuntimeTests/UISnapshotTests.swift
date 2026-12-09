@@ -58,3 +58,85 @@ final class UISnapshotTests: XCTestCase {
         window.orderOut(nil)
     }
 }
+
+@MainActor
+final class LiveViewSnapshotTests: XCTestCase {
+    func testLiveViewLaysOutAcrossStates() throws {
+        let panel = LivePreviewPanel()
+        panel.show(record: nil, streams: [])
+        try snapshot(panel, name: "live-view-standby")
+
+        let browser = BrowserPreviewState(
+            phase: "active", label: "Clicking Export", title: "Invoices", url: "https://billing.example.com/invoices",
+            tabId: 7, tabActive: false, dedicatedWindow: false, actionKind: "click", scrollDirection: nil,
+            windowBounds: nil, snippet: nil, pages: nil, normalizedPoint: CGPoint(x: 0.72, y: 0.18), frameData: Self.fakeFrame()
+        )
+        let record = PreviewStreamRecord(key: .browserTab(7), displayName: "Invoices", payload: .browserTab(browser), updatedAt: Date())
+        let other = PreviewStreamRecord(key: .browserTab(9), displayName: "Search results", payload: .browserTab(browser), updatedAt: Date())
+        panel.receiveUpdate(record, streams: [record, other], openIfHidden: true)
+        try snapshot(panel, name: "live-view-browser")
+        panel.windowForTesting.setContentSize(panel.windowForTesting.minSize)
+        try snapshot(panel, name: "live-view-min")
+        panel.windowForTesting.setContentSize(NSSize(width: 432, height: 332))
+
+        let reading = BrowserPreviewState(
+            phase: "active", label: "Reading 3 pages", title: "", url: nil, tabId: nil, tabActive: false, dedicatedWindow: false,
+            actionKind: nil, scrollDirection: nil, windowBounds: nil, snippet: nil,
+            pages: [
+                BrowserPageSummary(url: "https://example.com/pricing", title: "Pricing", ok: true, elapsedMs: 1200),
+                BrowserPageSummary(url: "https://example.com/docs", title: "Docs", ok: nil, elapsedMs: nil),
+                BrowserPageSummary(url: "https://example.com/blog", title: "", ok: false, elapsedMs: nil),
+            ],
+            normalizedPoint: nil, frameData: nil
+        )
+        panel.receiveUpdate(PreviewStreamRecord(key: .browserBatch, displayName: "Background pages", payload: .browserTab(reading), updatedAt: Date()),
+                            streams: [record], openIfHidden: true)
+        try snapshot(panel, name: "live-view-pages")
+        panel.dismiss()
+    }
+
+    private func snapshot(_ panel: LivePreviewPanel, name: String) throws {
+        let window = panel.windowForTesting
+        let view = try XCTUnwrap(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(view.bounds.width, 0)
+        guard let directory = ProcessInfo.processInfo.environment["USEUI_SNAPSHOT_DIR"] else { return }
+        view.display()
+        func prepare(_ layer: CALayer) {
+            if layer.delegate is NSView, layer.contents == nil { layer.setNeedsDisplay() }
+            layer.displayIfNeeded()
+            layer.sublayers?.forEach(prepare)
+        }
+        try prepare(XCTUnwrap(view.layer))
+        CATransaction.flush()
+        let scale: CGFloat = 2
+        let size = view.bounds.size
+        let context = try XCTUnwrap(CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: scale, y: scale)
+        try XCTUnwrap(view.layer).render(in: context)
+        let image = try XCTUnwrap(context.makeImage())
+        let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
+    }
+
+    /// A plain stand-in for a captured web page.
+    private static func fakeFrame() -> Data {
+        let width = 1280, height = 800
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(gray: 0.98, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(CGColor(srgbRed: 0.93, green: 0.94, blue: 0.96, alpha: 1))
+        context.fill(CGRect(x: 0, y: height - 72, width: width, height: 72))
+        context.setFillColor(CGColor(srgbRed: 0.2, green: 0.3, blue: 0.9, alpha: 1))
+        context.fill(CGRect(x: 1000, y: height - 180, width: 200, height: 52))
+        context.setFillColor(CGColor(gray: 0.85, alpha: 1))
+        for row in 0..<8 {
+            context.fill(CGRect(x: 80, y: height - 260 - row * 60, width: 1120, height: 36))
+        }
+        let image = context.makeImage()!
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+    }
+}

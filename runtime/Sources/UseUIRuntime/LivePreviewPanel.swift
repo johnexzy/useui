@@ -58,14 +58,21 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     private let capture = LivePreviewCapture()
     private let window: PreviewWindow
     private let image: PreviewImageView
-    private let dotView = NSView()
-    private let appLabel = NSTextField(labelWithString: "UseUI Live View")
-    private let streamPicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let titleLabel = NSTextField(labelWithString: "Waiting for the agent’s next step")
-    private let statusLabel = NSTextField(labelWithString: "Idle")
-    private let duplicateButton = PillActionButton(title: "New view")
-    private let jumpButton = PillActionButton(title: "Go to")
-    private let pauseButton = PillActionButton(title: "Pause")
+    private let sourceTile = FilledView(color: UseUIInterface.raised, radius: 7)
+    private let sourceIcon = UseUIInterface.symbol("eye", size: 12, color: UseUIInterface.fog)
+    private let titleLabel = UseUIInterface.label("Live View", size: 13, weight: .semibold)
+    private let subtitleLabel = UseUIInterface.label("", size: 11.5, color: UseUIInterface.fog)
+    private let statusDot = PulseDot()
+    private let statusLabel = UseUIInterface.label("Idle", size: 12, weight: .medium, color: UseUIInterface.fog)
+    private lazy var streamButton = UseUIButton(title: "Latest", symbol: "rectangle.on.rectangle", style: .quiet,
+                                                target: self, action: #selector(showStreamMenu))
+    private lazy var closeButton = UseUIButton(title: "", symbol: "xmark", style: .quiet, target: self, action: #selector(closeClicked))
+    private lazy var duplicateButton = UseUIButton(title: "", symbol: "plus.rectangle.on.rectangle", style: .secondary,
+                                                   target: self, action: #selector(duplicateClicked))
+    private lazy var jumpButton = UseUIButton(title: "", symbol: "arrow.up.forward.app", style: .secondary,
+                                              target: self, action: #selector(jumpToTarget))
+    private lazy var pauseButton = UseUIButton(title: "", symbol: "pause.fill", style: .secondary,
+                                               target: self, action: #selector(togglePause))
 
     private var activeRecord: PreviewStreamRecord?
     private(set) var pinnedKey: PreviewStreamKey?
@@ -79,6 +86,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     private var registeredWindowID: UInt32?
 
     var isVisible: Bool { window.isVisible }
+    var windowForTesting: NSWindow { window }
     var currentStreamKey: PreviewStreamKey? { pinnedKey ?? activeRecord?.key }
 
     init(
@@ -101,94 +109,77 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         self.image = PreviewImageView(accentColor: identity.accentColor, sessionLabel: identity.slot > 0 ? identity.label : nil)
         super.init()
 
-        let content = NSView()
+        let content = FilledView(color: UseUIInterface.surface)
         content.wantsLayer = true
-        content.layer?.backgroundColor = UseUIBrand.ink.cgColor
         window.contentView = content
         window.delegate = self
 
-        dotView.wantsLayer = true
-        dotView.layer?.cornerRadius = 4
-        dotView.layer?.backgroundColor = identity.accentColor.cgColor
+        sourceIcon.translatesAutoresizingMaskIntoConstraints = false
+        sourceTile.addSubview(sourceIcon)
 
-        appLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        appLabel.textColor = UseUIBrand.paper
-        titleLabel.font = .systemFont(ofSize: 11.5)
-        titleLabel.textColor = UseUIBrand.paper.withAlphaComponent(0.68)
-        statusLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
-        statusLabel.textColor = identity.accentColor
-        for label in [appLabel, titleLabel, statusLabel] {
-            label.maximumNumberOfLines = 1
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-
-        streamPicker.controlSize = .small
-        streamPicker.font = .systemFont(ofSize: 11, weight: .medium)
-        streamPicker.target = self
-        streamPicker.action = #selector(streamSelectionChanged)
-        streamPicker.setAccessibilityLabel("Select stream to watch")
-
+        streamButton.toolTip = "Choose what this view watches"
+        streamButton.setAccessibilityLabel("Choose what this view watches")
+        closeButton.toolTip = "Close Live View"
+        closeButton.setAccessibilityLabel("Close Live View")
+        duplicateButton.toolTip = "Open another view"
         duplicateButton.setAccessibilityLabel("Open another Live View")
-        duplicateButton.target = self
-        duplicateButton.action = #selector(duplicateClicked)
-
+        jumpButton.toolTip = "Bring the window forward"
         jumpButton.setAccessibilityLabel("Bring the watched window or tab forward")
-        jumpButton.target = self
-        jumpButton.action = #selector(jumpToTarget)
-
+        pauseButton.toolTip = "Pause"
         pauseButton.setAccessibilityLabel("Pause live view")
-        pauseButton.target = self
-        pauseButton.action = #selector(togglePause)
 
-        for view in [dotView, appLabel, streamPicker, titleLabel, image, statusLabel, duplicateButton, jumpButton, pauseButton] {
+        statusDot.color = UseUIInterface.fogDim
+        let titles = NSStackView(views: [titleLabel, subtitleLabel])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 1
+        let buttons = NSStackView(views: [duplicateButton, jumpButton, pauseButton])
+        buttons.spacing = 6
+
+        for view in [sourceTile, titles, streamButton, closeButton, image, statusDot, statusLabel, buttons] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
+        for button in [duplicateButton, jumpButton, pauseButton] {
+            button.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        }
+        streamButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            dotView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            dotView.centerYAnchor.constraint(equalTo: appLabel.centerYAnchor),
-            dotView.widthAnchor.constraint(equalToConstant: 8),
-            dotView.heightAnchor.constraint(equalToConstant: 8),
+            sourceTile.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            sourceTile.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            sourceTile.widthAnchor.constraint(equalToConstant: 28),
+            sourceTile.heightAnchor.constraint(equalToConstant: 28),
+            sourceIcon.centerXAnchor.constraint(equalTo: sourceTile.centerXAnchor),
+            sourceIcon.centerYAnchor.constraint(equalTo: sourceTile.centerYAnchor),
 
-            appLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
-            appLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 7),
-            appLabel.trailingAnchor.constraint(lessThanOrEqualTo: streamPicker.leadingAnchor, constant: -8),
+            titles.leadingAnchor.constraint(equalTo: sourceTile.trailingAnchor, constant: 10),
+            titles.centerYAnchor.constraint(equalTo: sourceTile.centerYAnchor),
+            titles.trailingAnchor.constraint(lessThanOrEqualTo: streamButton.leadingAnchor, constant: -8),
 
-            streamPicker.centerYAnchor.constraint(equalTo: appLabel.centerYAnchor),
-            streamPicker.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            streamPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 165),
+            closeButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
+            closeButton.centerYAnchor.constraint(equalTo: sourceTile.centerYAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 26),
+            streamButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -2),
+            streamButton.centerYAnchor.constraint(equalTo: sourceTile.centerYAnchor),
 
-            titleLabel.topAnchor.constraint(equalTo: appLabel.bottomAnchor, constant: 3),
-            titleLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            titleLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            image.topAnchor.constraint(equalTo: sourceTile.bottomAnchor, constant: 12),
+            image.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            image.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            image.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -10),
 
-            image.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 9),
-            image.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            image.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            image.bottomAnchor.constraint(equalTo: pauseButton.topAnchor, constant: -10),
+            buttons.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            buttons.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
 
-            pauseButton.trailingAnchor.constraint(equalTo: image.trailingAnchor),
-            pauseButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
-            pauseButton.widthAnchor.constraint(equalToConstant: 58),
-            pauseButton.heightAnchor.constraint(equalToConstant: 24),
-
-            jumpButton.trailingAnchor.constraint(equalTo: pauseButton.leadingAnchor, constant: -6),
-            jumpButton.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
-            jumpButton.widthAnchor.constraint(equalToConstant: 58),
-            jumpButton.heightAnchor.constraint(equalToConstant: 24),
-
-            duplicateButton.trailingAnchor.constraint(equalTo: jumpButton.leadingAnchor, constant: -6),
-            duplicateButton.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
-            duplicateButton.widthAnchor.constraint(equalToConstant: 60),
-            duplicateButton.heightAnchor.constraint(equalToConstant: 24),
-
-            statusLabel.leadingAnchor.constraint(equalTo: image.leadingAnchor, constant: 2),
-            statusLabel.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: duplicateButton.leadingAnchor, constant: -8),
+            statusDot.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            statusDot.centerYAnchor.constraint(equalTo: buttons.centerYAnchor),
+            statusLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 8),
+            statusLabel.centerYAnchor.constraint(equalTo: buttons.centerYAnchor),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -10),
         ])
 
         rebuildStreamMenu()
+        showHeader(symbol: "eye", title: "Live View", subtitle: "Waiting for your agent")
+        updateControls()
     }
 
     func setTileIndex(_ index: Int, reposition: Bool) {
@@ -217,10 +208,10 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         if let record {
             applyRecord(record, forceRestart: true)
         } else {
-            appLabel.stringValue = "\(identity.label) Live View"
-            titleLabel.stringValue = "Waiting for the agent’s next step"
+            showHeader(symbol: "eye", title: "Live View", subtitle: "Waiting for your agent")
             state = .standby
-            image.showStandbyCard()
+            image.clear()
+            image.showEmptyState(.standby)
             updateStatus()
         }
     }
@@ -312,8 +303,9 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
             closingAccent = UseUIBrand.coral
             footerText = "Task failed"
         }
-        dotView.layer?.backgroundColor = closingAccent.cgColor
-        statusLabel.textColor = closingAccent
+        statusDot.color = closingAccent
+        statusDot.pulsing = false
+        statusLabel.textColor = UseUIBrand.paper
         statusLabel.stringValue = footerText
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -368,10 +360,25 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     }
 
     private func setControlsEnabled(_ enabled: Bool) {
-        streamPicker.isEnabled = enabled
+        streamButton.isEnabled = enabled
         duplicateButton.isEnabled = enabled
-        jumpButton.isEnabled = enabled
-        pauseButton.isEnabled = enabled
+        updateControls()
+    }
+
+    /// Go to and Pause only apply once something is being watched.
+    private func updateControls() {
+        let watching = activeRecord != nil && state != .closing
+        jumpButton.isEnabled = watching
+        pauseButton.isEnabled = watching || state == .paused
+    }
+
+    private func showHeader(symbol: String, title: String, subtitle: String) {
+        sourceIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        titleLabel.stringValue = title
+        let session = identity.slot > 0 ? identity.label : nil
+        subtitleLabel.stringValue = [session, subtitle.isEmpty ? nil : subtitle].compactMap { $0 }.joined(separator: " · ")
+        subtitleLabel.isHidden = subtitleLabel.stringValue.isEmpty
     }
 
     private func resetVisualStateAfterClose() {
@@ -411,10 +418,12 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     private func applyNativeSource(_ target: LivePreviewTarget, title: String, restartCapture: Bool) {
         browserCaptureTarget = nil
         let app = NSRunningApplication(processIdentifier: target.processId)?.localizedName ?? "Window"
-        let windowTitle = title.isEmpty ? "Window" : title
-        appLabel.stringValue = app
-        titleLabel.stringValue = target.sheetBounds == nil ? windowTitle : "\(windowTitle)  ·  Dialog"
-        jumpButton.title = "Go to"
+        let windowTitle = title.isEmpty ? app : title
+        showHeader(symbol: target.sheetBounds == nil ? "macwindow" : "macwindow.badge.plus",
+                   title: target.sheetBounds == nil ? windowTitle : "\(windowTitle) · Dialog",
+                   subtitle: app)
+        jumpButton.toolTip = "Bring \(app) forward"
+        updateControls()
         image.setAccessibilityLabel("Live view of \(windowTitle) in \(app)")
         image.hideBrowserCard()
         guard state != .paused, restartCapture else { return }
@@ -423,13 +432,16 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
 
     private func applyBrowserSource(_ browser: BrowserPreviewState) {
         clearActivity()
-        appLabel.stringValue = browser.dedicatedWindow ? "Browser · Agent window" : "Browser"
-        if let host = shortHost(browser.url), !browser.title.isEmpty, !browser.title.contains(host) {
-            titleLabel.stringValue = "\(browser.title)  ·  \(host)"
+        let place = browser.dedicatedWindow ? "Agent window" : (browser.tabActive ? "Browser" : "Background tab")
+        if let pages = browser.pages, !pages.isEmpty {
+            showHeader(symbol: "doc.on.doc", title: "Background pages",
+                       subtitle: pages.count == 1 ? "1 page" : "\(pages.count) pages")
         } else {
-            titleLabel.stringValue = browser.title
+            showHeader(symbol: "globe", title: browser.title.isEmpty ? browser.label : browser.title,
+                       subtitle: [shortHost(browser.url), place].compactMap { $0 }.joined(separator: " · "))
         }
-        jumpButton.title = browser.tabId != nil ? "Go to tab" : "Go to browser"
+        jumpButton.toolTip = browser.tabId != nil ? "Bring the tab forward" : "Bring the browser forward"
+        updateControls()
         image.setAccessibilityLabel("Browser live view: \(browser.title)")
 
         guard state != .paused else { return }
@@ -584,25 +596,36 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     }
 
     private func rebuildStreamMenu() {
-        streamPicker.removeAllItems()
-        streamPicker.addItem(withTitle: "Follow latest")
-        var selectedIndex = 0
-        for (idx, record) in availableStreams.enumerated() {
-            streamPicker.addItem(withTitle: record.displayName)
-            if pinnedKey == record.key {
-                selectedIndex = idx + 1
-            }
-        }
-        streamPicker.selectItem(at: selectedIndex)
+        let pinned = pinnedKey.flatMap { key in availableStreams.first { $0.key == key } }
+        let name = pinned?.displayName ?? "Latest"
+        streamButton.title = name.count > 20 ? String(name.prefix(19)) + "…" : name
     }
 
-    @objc private func streamSelectionChanged() {
-        let idx = streamPicker.indexOfSelectedItem
-        let selectedKey: PreviewStreamKey? = idx > 0 && idx - 1 < availableStreams.count
-            ? availableStreams[idx - 1].key
-            : nil
+    @objc private func showStreamMenu() {
+        let menu = NSMenu()
+        let latest = NSMenuItem(title: "Follow latest", action: #selector(streamChosen(_:)), keyEquivalent: "")
+        latest.target = self
+        latest.state = pinnedKey == nil ? .on : .off
+        menu.addItem(latest)
+        if !availableStreams.isEmpty { menu.addItem(.separator()) }
+        for (index, record) in availableStreams.enumerated() {
+            let item = NSMenuItem(title: record.displayName, action: #selector(streamChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index + 1
+            item.state = pinnedKey == record.key ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: streamButton)
+    }
+
+    @objc private func streamChosen(_ item: NSMenuItem) {
+        let selectedKey = item.tag > 0 && item.tag - 1 < availableStreams.count ? availableStreams[item.tag - 1].key : nil
         setPinnedKey(selectedKey)
         onSelectStream(self, selectedKey)
+    }
+
+    @objc private func closeClicked() {
+        window.performClose(nil)
     }
 
     @objc private func duplicateClicked() {
@@ -640,7 +663,8 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     @objc private func togglePause() {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         if state == .paused {
-            pauseButton.title = "Pause"
+            pauseButton.symbolName = "pause.fill"
+            pauseButton.toolTip = "Pause"
             pauseButton.setAccessibilityLabel("Pause live view")
             state = .standby
             if let record = activeRecord {
@@ -651,10 +675,13 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         } else {
             capture.stop()
             state = .paused
-            pauseButton.title = "Resume"
+            pauseButton.symbolName = "play.fill"
+            pauseButton.toolTip = "Resume"
             pauseButton.setAccessibilityLabel("Resume live view")
             clearActivity()
             image.clear()
+            image.showEmptyState(.paused)
+            updateStatus()
         }
     }
 
@@ -662,6 +689,7 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         state = .connecting
         updateStatus()
         image.clear()
+        image.showEmptyState(.connecting)
         capture.follow(target) { [weak self] frame, viewport in
             guard let self, case .nativeWindow(let current, _) = self.activeRecord?.payload,
                   current == target, self.state != .paused else { return }
@@ -676,6 +704,8 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
             self.state = .unavailable
             self.clearActivity()
             self.image.clear()
+            self.image.showEmptyState(.unavailable)
+            self.updateStatus()
         }
     }
 
@@ -694,9 +724,11 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         case "paused": accent = UseUIBrand.amber
         default: accent = identity.accentColor
         }
-        dotView.layer?.backgroundColor = accent.cgColor
-        statusLabel.textColor = accent
+        statusDot.color = accent
+        statusDot.pulsing = browser.phase == "active"
+        statusLabel.textColor = UseUIBrand.paper
         statusLabel.stringValue = browser.label
+        image.setLive(true)
     }
 
     private func updateStatus() {
@@ -705,10 +737,10 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
         switch state {
         case .standby:
             status = "Idle"
-            accent = UseUIBrand.slate
+            accent = UseUIInterface.fogDim
         case .connecting:
             status = "Connecting…"
-            accent = UseUIBrand.slate
+            accent = UseUIInterface.fog
         case .live:
             if let event {
                 status = event.pillText
@@ -727,9 +759,12 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
             status = "Session ended"
             accent = identity.accentColor
         }
-        dotView.layer?.backgroundColor = accent.cgColor
-        statusLabel.textColor = accent
+        statusDot.color = accent
+        statusDot.pulsing = state == .live || state == .connecting
+        statusLabel.textColor = state == .standby ? UseUIInterface.fog : UseUIBrand.paper
         if status != statusLabel.stringValue { statusLabel.stringValue = status }
+        image.setLive(state == .live)
+        updateControls()
     }
 
     private func decodeCGImage(from data: Data) -> CGImage? {
@@ -743,52 +778,24 @@ final class LivePreviewPanel: NSObject, NSWindowDelegate {
     }
 }
 
-private final class PillActionButton: NSButton {
-    init(title: String) {
-        super.init(frame: .zero)
-        self.title = title
-        isBordered = false
-        wantsLayer = true
-        font = .systemFont(ofSize: 11, weight: .semibold)
-        contentTintColor = UseUIBrand.paper
-        layer?.cornerRadius = 7
-        layer?.backgroundColor = UseUIBrand.inkSoft.cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = UseUIBrand.paper.withAlphaComponent(0.18).cgColor
-        updateAttributedTitle()
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var title: String {
-        didSet { updateAttributedTitle() }
-    }
-
-    private func updateAttributedTitle() {
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                .foregroundColor: UseUIBrand.paper,
-                .paragraphStyle: style,
-            ]
-        )
-    }
-}
-
 private final class PreviewWindow: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init(title: String) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 416, height: 320),
-                   styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 432, height: 332),
+                   styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
                    backing: .buffered, defer: true)
+        // The title stays for Mission Control and VoiceOver; the panel draws its own header and close button.
         self.title = title
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            standardWindowButton(button)?.isHidden = true
+        }
+        isMovableByWindowBackground = true
         appearance = NSAppearance(named: .darkAqua)
-        backgroundColor = UseUIBrand.ink
-        minSize = NSSize(width: 310, height: 230)
+        backgroundColor = UseUIInterface.surface
+        minSize = NSSize(width: 320, height: 240)
         isFloatingPanel = true
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
@@ -825,7 +832,12 @@ private final class PreviewImageView: NSView {
     private let cardHeader = NSTextField(labelWithString: "")
     private let cardSubhead = NSTextField(labelWithString: "")
     private let cardRows = NSStackView()
-    private let cardHint = NSTextField(labelWithString: "")
+
+    private let emptyBadge = FilledView(color: UseUIInterface.raised, radius: 20)
+    private let emptyIcon = UseUIInterface.symbol("eye", size: 15, color: UseUIInterface.fog)
+    private let emptyTitle = UseUIInterface.label("", size: 13, weight: .semibold)
+    private let emptyDetail = NSTextField(wrappingLabelWithString: "")
+    private lazy var emptyStack = NSStackView(views: [emptyBadge, emptyTitle, emptyDetail])
 
     private let closingOverlay = NSView()
     private let closingBadge = NSView()
@@ -852,9 +864,9 @@ private final class PreviewImageView: NSView {
         }
         wantsLayer = true
         layer?.backgroundColor = NSColor(srgbRed: 11.0 / 255.0, green: 20.0 / 255.0, blue: 32.0 / 255.0, alpha: 1).cgColor
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = 10
         layer?.borderWidth = 1
-        layer?.borderColor = accentColor.withAlphaComponent(0.32).cgColor
+        layer?.borderColor = UseUIInterface.line.cgColor
         layer?.masksToBounds = true
         layer?.addSublayer(contents)
         layer?.addSublayer(ripple)
@@ -934,38 +946,59 @@ private final class PreviewImageView: NSView {
         markerGroup.addSublayer(markerScrollGroup)
         markerGroup.addSublayer(markerPill)
 
-        cardHeader.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        cardHeader.font = .systemFont(ofSize: 13, weight: .semibold)
         cardHeader.textColor = UseUIBrand.paper
         cardHeader.lineBreakMode = .byTruncatingTail
 
-        cardSubhead.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
-        cardSubhead.textColor = accentColor.withAlphaComponent(0.90)
+        cardSubhead.font = .systemFont(ofSize: 11.5)
+        cardSubhead.textColor = UseUIInterface.fog
         cardSubhead.lineBreakMode = .byTruncatingMiddle
 
         cardRows.orientation = .vertical
         cardRows.alignment = .leading
-        cardRows.spacing = 4
-
-        cardHint.font = .systemFont(ofSize: 10.5)
-        cardHint.textColor = UseUIBrand.slate
-        cardHint.lineBreakMode = .byTruncatingTail
+        cardRows.spacing = 2
 
         cardStack.orientation = .vertical
         cardStack.alignment = .leading
-        cardStack.spacing = 6
+        cardStack.spacing = 2
         cardStack.translatesAutoresizingMaskIntoConstraints = false
-        for sub in [cardHeader, cardSubhead, cardRows, cardHint] {
+        for sub in [cardHeader, cardSubhead, cardRows] {
             cardStack.addArrangedSubview(sub)
         }
+        cardStack.setCustomSpacing(12, after: cardSubhead)
         cardStack.isHidden = true
         addSubview(cardStack)
 
+        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
+        emptyBadge.addSubview(emptyIcon)
+        emptyTitle.alignment = .center
+        emptyDetail.font = .systemFont(ofSize: 11.5)
+        emptyDetail.textColor = UseUIInterface.fog
+        emptyDetail.alignment = .center
+        emptyDetail.preferredMaxLayoutWidth = 260
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = 4
+        emptyStack.setCustomSpacing(12, after: emptyBadge)
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyStack.isHidden = true
+        addSubview(emptyStack)
+
         NSLayoutConstraint.activate([
-            cardStack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            cardStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            cardStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
+            cardStack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            cardStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            cardStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12),
             cardRows.widthAnchor.constraint(equalTo: cardStack.widthAnchor),
+
+            emptyBadge.widthAnchor.constraint(equalToConstant: 40),
+            emptyBadge.heightAnchor.constraint(equalToConstant: 40),
+            emptyIcon.centerXAnchor.constraint(equalTo: emptyBadge.centerXAnchor),
+            emptyIcon.centerYAnchor.constraint(equalTo: emptyBadge.centerYAnchor),
+            emptyStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            emptyStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            emptyStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
         ])
 
         setupClosingOverlay()
@@ -1217,68 +1250,101 @@ private final class PreviewImageView: NSView {
         updateMarker(animate: false)
     }
 
+    enum EmptyState {
+        case standby, connecting, paused, unavailable
+
+        var content: (symbol: String, title: String, detail: String) {
+            switch self {
+            case .standby: ("eye", "Ready when your agent is", "Live View follows the window or tab your agent is working in.")
+            case .connecting: ("dot.radiowaves.left.and.right", "Connecting…", "")
+            case .paused: ("pause", "Paused", "Your agent keeps working. Resume to watch again.")
+            case .unavailable: ("eye.slash", "Window unavailable", "It may have closed, or Screen Recording is off for UseUI.")
+            }
+        }
+    }
+
     func hideBrowserCard() {
         cardStack.isHidden = true
+        emptyStack.isHidden = true
         contents.opacity = 1.0
     }
 
-    func showStandbyCard() {
-        clearRows()
-        contents.contents = nil
-        markerGroup.isHidden = true
-        cardHeader.stringValue = "Ready when your agent is"
-        cardSubhead.stringValue = "Follows Mac app windows and browser tabs as the agent works"
-        cardHint.stringValue = "Use New view to watch another window or tab at the same time."
-        cardStack.isHidden = false
+    func showEmptyState(_ empty: EmptyState) {
+        let (symbol, title, detail) = empty.content
+        emptyIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
+        emptyTitle.stringValue = title
+        emptyDetail.stringValue = detail
+        emptyDetail.isHidden = detail.isEmpty
+        cardStack.isHidden = true
+        emptyStack.isHidden = false
+    }
+
+    /// Outlines the frame in the session colour while it shows live pixels.
+    func setLive(_ live: Bool) {
+        layer?.borderColor = (live ? accentColor.withAlphaComponent(0.45) : UseUIInterface.line).cgColor
     }
 
     func presentBrowserActivityCard(_ browser: BrowserPreviewState) {
         clearRows()
         markerGroup.isHidden = true
-        contents.opacity = contents.contents == nil ? 1.0 : 0.16
+        emptyStack.isHidden = true
+        contents.opacity = 0
 
         if let pages = browser.pages, !pages.isEmpty {
-            cardHeader.stringValue = browser.label
-            cardSubhead.stringValue = browser.phase == "active" ? "Reading \(pages.count) pages in background tabs" : "Read \(pages.count) pages in background tabs"
+            let done = pages.filter { $0.ok != nil }.count
+            cardHeader.stringValue = "\(done) of \(pages.count) read"
+            cardSubhead.stringValue = "In background tabs, without taking focus"
             for page in pages.prefix(6) {
-                let color: NSColor = page.ok == false ? UseUIBrand.coral : (page.ok == nil ? UseUIBrand.amber : accentColor)
-                let displayPath = shortPathOrTitle(page)
                 let outcome: String
-                if page.ok == false {
-                    outcome = "Failed"
-                } else if page.ok == nil {
-                    outcome = "Reading…"
-                } else {
-                    outcome = (page.elapsedMs ?? 0) > 0 ? String(format: "%.1fs", Double(page.elapsedMs!) / 1000.0) : "Done"
+                let color: NSColor
+                switch page.ok {
+                case false?:
+                    (outcome, color) = ("Failed", UseUIBrand.coral)
+                case nil:
+                    (outcome, color) = ("Reading…", UseUIBrand.amber)
+                case true?:
+                    let seconds = Double(page.elapsedMs ?? 0) / 1000
+                    (outcome, color) = (seconds > 0 ? String(format: "%.1fs", seconds) : "Done", accentColor)
                 }
-                let row = NSTextField(labelWithString: "\(displayPath)  ·  \(outcome)")
-                row.font = .systemFont(ofSize: 11.5)
-                row.textColor = page.ok == false ? UseUIBrand.coral : UseUIBrand.paper.withAlphaComponent(0.90)
-                if page.ok == nil { row.textColor = color }
-                row.lineBreakMode = .byTruncatingTail
-                row.maximumNumberOfLines = 1
+                let row = pageRow(shortPathOrTitle(page), outcome: outcome, color: color)
                 cardRows.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: cardRows.widthAnchor).isActive = true
             }
-            cardHint.stringValue = "New view pins this stream in its own window."
         } else {
-            cardHeader.stringValue = browser.title
+            cardHeader.stringValue = browser.title.isEmpty ? browser.label : browser.title
             cardSubhead.stringValue = browser.url ?? "Background tab"
             if let snippet = browser.snippet, !snippet.isEmpty {
                 let body = NSTextField(wrappingLabelWithString: snippet)
-                body.font = .systemFont(ofSize: 11.5)
+                body.font = .systemFont(ofSize: 12)
                 body.textColor = UseUIBrand.paper.withAlphaComponent(0.84)
-                body.maximumNumberOfLines = 4
+                body.maximumNumberOfLines = 5
                 body.lineBreakMode = .byTruncatingTail
                 cardRows.addArrangedSubview(body)
             } else {
-                let step = NSTextField(labelWithString: browser.label)
-                step.font = .systemFont(ofSize: 11.5, weight: .medium)
-                step.textColor = accentColor
-                cardRows.addArrangedSubview(step)
+                cardRows.addArrangedSubview(UseUIInterface.label(browser.label, size: 12, weight: .medium, color: accentColor))
             }
-            cardHint.stringValue = "Go to tab brings it forward. New view watches another stream alongside."
         }
         cardStack.isHidden = false
+    }
+
+    private func pageRow(_ title: String, outcome: String, color: NSColor) -> NSView {
+        let dot = FilledView(color: color, radius: 3)
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        let name = UseUIInterface.label(title, size: 12)
+        let result = UseUIInterface.label(outcome, size: 11.5, weight: .medium, color: color == accentColor ? UseUIInterface.fog : color)
+        result.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: [dot, name, spacer, result])
+        row.spacing = 8
+        row.alignment = .centerY
+        row.edgeInsets = NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
+        ])
+        return row
     }
 
     func present(_ image: CGImage, viewport: CGRect, cue: DesktopActivity?) {
