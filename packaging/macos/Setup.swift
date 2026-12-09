@@ -666,23 +666,31 @@ private final class SetupWindow: NSWindow, NSWindowDelegate {
 
     /// Puts UseUI in the System Settings list (with the system prompt) and opens that list.
     /// macOS ties each entry to the build that created it, and this app is ad-hoc signed, so an entry
-    /// left from an earlier build shows as on but no longer applies. Clearing it first means the switch
-    /// the person sees always belongs to this build.
+    /// left from an earlier build shows as on but no longer applies. Clearing it once per build means the
+    /// switch the person sees belongs to this build. Only once: macOS doesn't show its prompt on every
+    /// request, so clearing again could remove the entry without adding it back.
     @objc private func allowAccess() {
         let accessibility = AXIsProcessTrusted()
-        Self.resetPermission(accessibility ? "ScreenCapture" : "Accessibility")
+        Self.resetPermissionOncePerBuild(accessibility ? "ScreenCapture" : "Accessibility")
         if accessibility {
             _ = CGRequestScreenCaptureAccess()
         } else {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
         NSWorkspace.shared.open(accessibility ? Self.screenRecordingSettings : Self.accessibilitySettings)
-        showStatus("Switch on UseUI in \(accessibility ? "Screen & System Audio Recording" : "Accessibility"). This window updates when it’s on.")
+        showStatus("Switch on UseUI in \(accessibility ? "Screen & System Audio Recording" : "Accessibility"). Not listed? Choose + and pick UseUI in Applications.")
     }
 
-    /// Removes UseUI's own entry for one privacy service. Needs no admin rights for the app's own bundle ID.
-    private static func resetPermission(_ service: String) {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return }
+    /// Removes UseUI's own entry for one privacy service, once for each build. Needs no admin rights
+    /// for the app's own bundle ID.
+    private static func resetPermissionOncePerBuild(_ service: String) {
+        guard let bundleID = Bundle.main.bundleIdentifier, let executable = Bundle.main.executablePath,
+              let built = (try? FileManager.default.attributesOfItem(atPath: executable))?[.modificationDate] as? Date
+        else { return }
+        let key = "resetBuild.\(service)"
+        let build = String(built.timeIntervalSince1970)
+        guard UserDefaults.standard.string(forKey: key) != build else { return }
+        UserDefaults.standard.set(build, forKey: key)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
         process.arguments = ["reset", service, bundleID]
