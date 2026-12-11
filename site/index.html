@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UseUI — Let agents use your Mac while you keep using it</title>
+  <meta name="description" content="UseUI is a native MCP server that lets Claude, Cursor and other agents operate macOS apps and Chrome in the background. No stolen cursor, no stolen focus, and a receipt for every action.">
+  <meta name="theme-color" content="#0B1420">
+  <meta property="og:title" content="UseUI — Let agents use your Mac while you keep using it">
+  <meta property="og:description" content="Background-first desktop and browser control for AI agents on macOS. Every action comes with a receipt.">
+  <meta property="og:image" content="assets/app-icon.png">
+  <link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/app-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <!-- ───────────────────────── Navigation ───────────────────────── -->
+  <header class="nav" data-nav>
+    <div class="nav__inner">
+      <a class="brand" href="#top" aria-label="UseUI home">
+        <svg class="brand__mark" viewBox="18 22 64 56" aria-hidden="true">
+          <path d="M20 45V32a8 8 0 0 1 8-8h20m32 31v13a8 8 0 0 1-8 8H52" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M37.6 35.1a2.5 2.5 0 0 1 3.5-2.9l32.3 15.4a2.5 2.5 0 0 1-.5 4.7l-14.2 3.2-7.3 13a2.5 2.5 0 0 1-4.6-.5Z" fill="var(--mint)"/>
+        </svg>
+        <span>UseUI</span>
+      </a>
+      <nav class="nav__links" aria-label="Primary">
+        <a href="#how">How it works</a>
+        <a href="#browser">Browser</a>
+        <a href="#visible">Visibility</a>
+        <a href="#safety">Safety</a>
+        <a href="#evidence">Evidence</a>
+      </nav>
+      <div class="nav__actions">
+        <a class="nav__gh" href="https://github.com/johnexzy/useui" aria-label="UseUI on GitHub">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+        <a class="btn btn--mint btn--sm" href="#install">Get UseUI</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+
+    <!-- ───────────────────────── Hero ───────────────────────── -->
+    <section class="hero" id="top">
+      <div class="hero__glow" aria-hidden="true"></div>
+      <div class="wrap hero__copy">
+        <a class="pill" href="https://github.com/johnexzy/useui/releases/tag/native-v1.1.0" data-reveal>
+          <span class="pill__tag">New</span>
+          <span>1.1: Menu Bar Live Island</span>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </a>
+        <h1 class="display" data-reveal style="--d:1">
+          Let agents use your Mac.<br><span class="display__soft">Keep using it yourself.</span>
+        </h1>
+        <p class="lede" data-reveal style="--d:2">
+          UseUI is a native MCP server that lets Claude, Cursor and other agents operate macOS apps and Chrome behind the window you’re working in. It doesn’t take your pointer, doesn’t steal focus, and doesn’t call a job done until it has checked.
+        </p>
+        <div class="hero__cta" data-reveal style="--d:3">
+          <a class="btn btn--mint" href="https://github.com/johnexzy/useui/releases/download/native-v1.1.0/useui-1.1.0-macos-universal.dmg">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Download for macOS
+          </a>
+          <a class="btn btn--ghost" href="https://github.com/johnexzy/useui">Read the source</a>
+        </div>
+        <p class="hero__meta" data-reveal style="--d:4">v1.1.0 · Universal (Apple silicon + Intel) · macOS 13 or later · MIT licensed</p>
+      </div>
+
+      <!-- Hero stage: a scaled 1120×660 desktop scene -->
+      <div class="wrap wrap--wide" data-reveal style="--d:5">
+        <figure class="stage-frame">
+          <div class="stage-wrap" data-stage-wrap>
+            <div class="stage" data-stage aria-hidden="true">
+              <div class="desk"></div>
+
+              <!-- Menu bar -->
+              <div class="mbar">
+                <div class="mbar__left">
+                  <span class="mbar__dot"></span>
+                  <b>Notes</b><span>File</span><span>Edit</span><span>Format</span><span>View</span><span>Window</span>
+                </div>
+                <div class="mbar__right">
+                  <div class="island" data-island>
+                    <svg class="island__mark" viewBox="18 22 64 56"><path d="M20 45V32a8 8 0 0 1 8-8h20m32 31v13a8 8 0 0 1-8 8H52" fill="none" stroke="#F2F7F5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M37.6 35.1a2.5 2.5 0 0 1 3.5-2.9l32.3 15.4a2.5 2.5 0 0 1-.5 4.7l-14.2 3.2-7.3 13a2.5 2.5 0 0 1-4.6-.5Z" fill="#66E9BC"/></svg>
+                    <span class="island__pulse"></span>
+                    <span class="island__label" data-island-label>Idle</span>
+                  </div>
+                  <span class="mbar__icon">
+                    <svg viewBox="0 0 16 12"><path d="M1 4.5a10 10 0 0 1 14 0M3.5 7a6.5 6.5 0 0 1 9 0M6 9.4a3 3 0 0 1 4 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </span>
+                  <span>Thu 3 Dec&nbsp;&nbsp;9:41</span>
+                </div>
+              </div>
+
+              <!-- Background window: browser -->
+              <div class="win win--bg" style="left:64px;top:74px;width:620px;height:510px">
+                <div class="win__bar">
+                  <span class="tl tl--off"></span><span class="tl tl--off"></span><span class="tl tl--off"></span>
+                  <div class="tabs">
+                    <span class="tab">Inbox (3)</span>
+                    <span class="tab tab--on"><i class="tab__grp"></i>Billing — New invoice</span>
+                  </div>
+                </div>
+                <div class="win__url"><span class="url">billing.example.com/invoices/new</span></div>
+                <div class="page">
+                  <div class="page__head">
+                    <div class="page__logo"></div>
+                    <div>
+                      <div class="page__title">New invoice</div>
+                      <div class="page__sub">Draft · not sent</div>
+                    </div>
+                  </div>
+                  <div class="form">
+                    <label class="fld" data-fld="client"><span>Client</span><div class="fld__box"><span data-val></span><i class="fld__ref">e3</i></div></label>
+                    <div class="form__row">
+                      <label class="fld" data-fld="no"><span>Invoice no.</span><div class="fld__box"><span data-val></span><i class="fld__ref">e4</i></div></label>
+                      <label class="fld" data-fld="due"><span>Due date</span><div class="fld__box"><span data-val></span><i class="fld__ref">e5</i></div></label>
+                    </div>
+                    <label class="fld" data-fld="amount"><span>Amount (USD)</span><div class="fld__box"><span data-val></span><i class="fld__ref">e6</i></div></label>
+                    <div class="form__foot">
+                      <div class="page__ok" data-ok>
+                      <svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      INV-2041 created
+                    </div>
+                      <span class="ghost-btn">Save draft</span>
+                      <span class="cta-btn" data-fld="submit">Create invoice<i class="fld__ref">e7</i></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Foreground window: the person's own work -->
+              <div class="win win--fg" style="left:600px;top:150px;width:470px;height:440px">
+                <div class="win__bar win__bar--plain">
+                  <span class="tl tl--r"></span><span class="tl tl--y"></span><span class="tl tl--g"></span>
+                  <span class="win__title">Q4 planning</span>
+                </div>
+                <div class="notes">
+                  <div class="notes__date">3 December 2026 at 9:38</div>
+                  <div class="notes__body" data-notes></div>
+                </div>
+                <!-- The human's own pointer, never moved by the agent -->
+                <svg class="you" viewBox="0 0 20 28" style="left:330px;top:300px"><path d="M2 2v20.5l5.2-5 3.4 8 3.2-1.4-3.3-7.8H17Z" fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/></svg>
+              </div>
+
+              <!-- UseUI agent pointer + intent bubble -->
+              <div class="agent" data-agent>
+                <svg viewBox="0 0 22 26"><path d="M1.6 1.4a1.4 1.4 0 0 1 2-.8L20 9.4a1.4 1.4 0 0 1-.3 2.6l-7.4 1.7-3.8 6.8a1.4 1.4 0 0 1-2.6-.3Z" fill="#66E9BC" stroke="#101C2C" stroke-width="1.2" stroke-linejoin="round"/></svg>
+                <span class="agent__intent" data-intent>Observing</span>
+              </div>
+              <span class="ripple" data-ripple></span>
+
+              <!-- Receipt toast -->
+              <div class="receipt" data-receipt>
+                <div class="receipt__head"><span>act · 5 steps</span><span class="receipt__ms">all verified</span></div>
+                <ul>
+                  <li><code>setValue e3</code><em>dispatched</em><b>confirmed</b></li>
+                  <li><code>setValue e4</code><em>dispatched</em><b>confirmed</b></li>
+                  <li><code>setValue e5</code><em>dispatched</em><b>confirmed</b></li>
+                  <li><code>setValue e6</code><em>dispatched</em><b>confirmed</b></li>
+                  <li><code>press e7</code><em>dispatched</em><b>confirmed</b></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+          <figcaption class="legend">
+            <span><i class="legend__you"></i>Your pointer and focus stay in Notes</span>
+            <span><i class="legend__agent"></i>UseUI fills the invoice in a background window</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Clients strip ───────────────────────── -->
+    <section class="clients" aria-label="Works with any MCP client">
+      <div class="wrap clients__inner">
+        <p>Works with any MCP client</p>
+        <ul>
+          <li>Claude Code</li><li>Claude Desktop</li><li>Cursor</li><li>Windsurf</li><li>Antigravity</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Problem ───────────────────────── -->
+    <section class="section" id="problem">
+      <div class="wrap">
+        <header class="head" data-reveal>
+          <p class="eyebrow">The problem</p>
+          <h2 class="h2">Computer use shouldn’t mean giving up your computer.</h2>
+          <p class="sub">Most desktop agents work like a person borrowing your laptop: they take a screenshot, guess where to click, and drive your real mouse and keyboard. That design has three costs.</p>
+        </header>
+
+        <div class="problems">
+          <article class="prob" data-reveal style="--d:1">
+            <div class="prob__viz prob__viz--wheel" aria-hidden="true">
+              <span class="pv-cursor pv-cursor--you"></span>
+              <span class="pv-cursor pv-cursor--bot"></span>
+            </div>
+            <p class="prob__n">01</p>
+            <h3>It takes the wheel.</h3>
+            <p>The agent moves your pointer and types into whichever window has focus. While it works, you wait, and if you touch the trackpad you can break the run.</p>
+            <p class="prob__fix"><b>UseUI</b> acts through Accessibility in background windows and tabs. Your pointer, keyboard and focus stay yours.</p>
+          </article>
+          <article class="prob" data-reveal style="--d:2">
+            <div class="prob__viz prob__viz--aim" aria-hidden="true">
+              <span class="pv-win pv-win--a"></span>
+              <span class="pv-win pv-win--b"></span>
+              <span class="pv-hit"></span>
+            </div>
+            <p class="prob__n">02</p>
+            <h3>It aims at pixels.</h3>
+            <p>A click at (812, 440) lands on whatever is there now: a dialog that just opened, a window that moved, the document next to the one it meant.</p>
+            <p class="prob__fix"><b>UseUI</b> binds to an exact process, window and element, and checks them again before each step. If they changed, the step isn’t sent.</p>
+          </article>
+          <article class="prob" data-reveal style="--d:3">
+            <div class="prob__viz prob__viz--done" aria-hidden="true">
+              <span class="pv-line">clicked “Save”</span>
+              <span class="pv-line pv-line--q">saved?</span>
+            </div>
+            <p class="prob__n">03</p>
+            <h3>It says “done.”</h3>
+            <p>Without reading the result back, “I clicked Save” and “the file is saved” look the same to the model. So does a value the app quietly reformatted.</p>
+            <p class="prob__fix"><b>UseUI</b> returns a receipt for every step that separates what was sent from what was verified.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── How it works ───────────────────────── -->
+    <section class="section section--how" id="how">
+      <div class="wrap">
+        <header class="head" data-reveal>
+          <p class="eyebrow">How it works</p>
+          <h2 class="h2">Observe. Act. Verify.</h2>
+          <p class="sub">macOS already describes every window as a tree of controls for VoiceOver. UseUI reads that tree, acts on it by reference, and reads it again to check the result.</p>
+        </header>
+
+        <div class="how" data-how>
+          <div class="how__steps" role="tablist" aria-label="UseUI loop">
+            <button class="how__step is-on" role="tab" aria-selected="true" data-step="0">
+              <span class="how__num">1</span>
+              <span>
+                <b>Observe the window, not a screenshot</b>
+                <small>Up to 256 controls with short references, scoped to a window, a web page or the menu bar. Field values stay private unless the agent asks.</small>
+              </span>
+              <i class="how__bar"><i></i></i>
+            </button>
+            <button class="how__step" role="tab" aria-selected="false" data-step="1">
+              <span class="how__num">2</span>
+              <span>
+                <b>Act in one call</b>
+                <small>Up to 16 steps on one window under one deadline: set values, press, confirm, open menus, scroll. A fresh observation comes back in the same turn.</small>
+              </span>
+              <i class="how__bar"><i></i></i>
+            </button>
+            <button class="how__step" role="tab" aria-selected="false" data-step="2">
+              <span class="how__num">3</span>
+              <span>
+                <b>Get a receipt, not a promise</b>
+                <small>Each step reports delivery and verification separately. “Unknown” means the agent looks again before it repeats anything.</small>
+              </span>
+              <i class="how__bar"><i></i></i>
+            </button>
+          </div>
+
+          <div class="console">
+            <div class="console__bar">
+              <span class="tl tl--off"></span><span class="tl tl--off"></span><span class="tl tl--off"></span>
+              <span class="console__title" data-console-title>observe</span>
+            </div>
+
+            <!-- Panel 0: observe -->
+            <div class="panel is-on" data-panel="0">
+              <ul class="tree">
+                <li style="--i:0"><span class="role">window</span> “Billing — New invoice” <span class="key">pid 4128 · wid 9312</span></li>
+                <li class="tree__in" style="--i:1"><span class="role">textField</span> “Client” <span class="ref">e3</span><span class="acts">setValue · confirm</span></li>
+                <li class="tree__in" style="--i:2"><span class="role">textField</span> “Invoice no.” <span class="ref">e4</span><span class="acts">setValue</span></li>
+                <li class="tree__in" style="--i:3"><span class="role">textField</span> “Due date” <span class="ref">e5</span><span class="acts">setValue</span></li>
+                <li class="tree__in" style="--i:4"><span class="role">textField</span> “Amount” <span class="ref">e6</span><span class="acts">setValue</span></li>
+                <li class="tree__in" style="--i:5"><span class="role">button</span> “Create invoice” <span class="ref">e7</span><span class="acts">press</span></li>
+              </ul>
+<pre class="code"><span class="c">// one call, no screenshot needed</span>
+<span class="f">observe</span>({ target: { pid: <span class="n">4128</span>, windowId: <span class="n">9312</span> },
+          scope: <span class="s">"webArea"</span>, interactiveOnly: <span class="k">true</span> })
+<span class="c">// → observationId "o_7f2", 6 controls, values omitted</span></pre>
+            </div>
+
+            <!-- Panel 1: act -->
+            <div class="panel" data-panel="1">
+              <ol class="seq">
+                <li style="--i:0"><span class="seq__dot"></span><code>setValue</code> e3 <q>Kora Logistics</q></li>
+                <li style="--i:1"><span class="seq__dot"></span><code>setValue</code> e4 <q>INV-2041</q></li>
+                <li style="--i:2"><span class="seq__dot"></span><code>setValue</code> e5 <q>15 Dec 2026</q></li>
+                <li style="--i:3"><span class="seq__dot"></span><code>setValue</code> e6 <q>4,800.00</q></li>
+                <li style="--i:4"><span class="seq__dot"></span><code>press</code> e7 <span class="seq__exp">expect elementExists “INV-2041 created”</span></li>
+              </ol>
+<pre class="code"><span class="f">act</span>({ target, observationId: <span class="s">"o_7f2"</span>, budgetMs: <span class="n">3000</span>,
+      steps: [ <span class="c">/* 5 steps */</span> ],
+      observeAfter: { scope: <span class="s">"webArea"</span> } })</pre>
+            </div>
+
+            <!-- Panel 2: verify -->
+            <div class="panel" data-panel="2">
+              <div class="rcpt">
+                <div class="rcpt__row rcpt__row--h"><span>step</span><span>delivery</span><span>verification</span></div>
+                <div class="rcpt__row" style="--i:0"><code>setValue e3</code><span class="chip chip--ok">dispatched</span><span class="chip chip--ok">confirmed</span></div>
+                <div class="rcpt__row" style="--i:1"><code>setValue e6 “4800”</code><span class="chip chip--ok">dispatched</span><span class="chip chip--warn">mismatch</span></div>
+                <div class="rcpt__note" style="--i:2">The app reformatted it to “4,800.00”. The write landed, but not the exact value, so the receipt says mismatch rather than success.</div>
+                <div class="rcpt__row" style="--i:3"><code>press e7</code><span class="chip chip--unk">unknown</span><span class="chip chip--mute">unverified</span></div>
+                <div class="rcpt__note" style="--i:4">The receipt was lost mid-flight. The agent observes again instead of pressing twice.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Browser ───────────────────────── -->
+    <section class="section" id="browser">
+      <div class="wrap split">
+        <div class="split__copy" data-reveal>
+          <p class="eyebrow">Browser accelerator</p>
+          <h2 class="h2">Your real browser, in tabs you never see open.</h2>
+          <p class="sub">The Chromium bridge drives Chrome, Brave, Arc and Edge through Native Messaging. The agent works inside your signed-in profile, in background tabs, with no network port opened on your machine.</p>
+          <ul class="ticks">
+            <li><b>Open and read in one turn.</b> A background tab loads, hydrates and returns a compact page outline.</li>
+            <li><b>Act in one turn.</b> Up to 16 clicks, typing, selects, keys, scrolls and waits, then a fresh snapshot.</li>
+            <li><b>Read six pages at once.</b> <code>batchRead</code> opens up to six URLs in parallel, extracts the text and closes the tabs.</li>
+            <li><b>Take over any time.</b> Agent tabs sit in their own tab group. Click into one and the agent yields.</li>
+          </ul>
+        </div>
+
+        <div class="bx" data-reveal style="--d:2" data-batch>
+          <div class="bx__bar">
+            <span class="tl tl--r"></span><span class="tl tl--y"></span><span class="tl tl--g"></span>
+            <div class="bx__tabs">
+              <span class="bx__tab bx__tab--on">Roadmap — Q1</span>
+              <span class="bx__grp" data-grp><i></i>UseUI</span>
+              <span class="bx__mini" data-mini></span>
+            </div>
+          </div>
+          <div class="bx__page">
+            <div class="bx__doc" aria-hidden="true">
+              <i style="width:42%"></i><i style="width:88%"></i><i style="width:76%"></i><i style="width:81%"></i><i style="width:58%"></i>
+              <i style="width:90%"></i><i style="width:70%"></i>
+            </div>
+            <div class="bx__panel">
+              <div class="bx__panel-h">
+                <code>browser · batchRead</code>
+                <span data-batch-state>6 URLs · background</span>
+              </div>
+              <ul class="bx__rows" data-rows>
+                <li><span>developer.mozilla.org/…/ARIA</span><i><b></b></i><em></em></li>
+                <li><span>developer.apple.com/…/axuielement</span><i><b></b></i><em></em></li>
+                <li><span>modelcontextprotocol.io/specification</span><i><b></b></i><em></em></li>
+                <li><span>github.com/…/useui/releases</span><i><b></b></i><em></em></li>
+                <li><span>en.wikipedia.org/wiki/Accessibility</span><i><b></b></i><em></em></li>
+                <li><span>news.ycombinator.com</span><i><b></b></i><em></em></li>
+              </ul>
+              <div class="bx__foot" data-batch-foot>6 pages returned in one turn · temporary tabs closed</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Visibility ───────────────────────── -->
+    <section class="section section--visible" id="visible">
+      <div class="wrap split split--rev">
+        <div class="split__copy" data-reveal>
+          <p class="eyebrow">Visibility</p>
+          <h2 class="h2">Background doesn’t mean hidden.</h2>
+          <p class="sub">You should be able to glance up and know what the agent is doing, where, and whether it worked.</p>
+          <ul class="ticks">
+            <li><b>Menu Bar Live Island.</b> One timeline for native apps and browser tabs, with what’s running now and how each step ended.</li>
+            <li><b>An agent pointer that says what it’s doing.</b> “Clicking checkout”, “Scrolling to reviews”. It draws over the target window and never moves yours.</li>
+            <li><b>Live Preview.</b> A floating view of the window the agent controls, sheets included, on macOS 14.2 and later.</li>
+            <li><b>A colour per session.</b> Run several agents at once and each one gets its own accent across the island, pointer and tab group.</li>
+          </ul>
+        </div>
+
+        <div class="isl" data-reveal style="--d:2" data-isl>
+          <div class="isl__bar">
+            <span class="isl__menu">Finder&nbsp;&nbsp;File&nbsp;&nbsp;Edit&nbsp;&nbsp;View</span>
+            <span class="isl__right">
+              <span class="isl__chip" style="--a:#5CC8FF"><i></i>2</span>
+              <span class="isl__chip isl__chip--main"><i></i><b data-isl-now>Filling invoice</b></span>
+              <span>9:41</span>
+            </span>
+          </div>
+          <div class="pop">
+            <div class="pop__nub"></div>
+            <div class="pop__h">
+              <div>
+                <b>UseUI</b>
+                <small>Session 1 · Claude Code</small>
+              </div>
+              <span class="pop__live"><i></i>Live</span>
+            </div>
+            <ul class="pop__list" data-isl-list></ul>
+            <div class="pop__ctrls">
+              <span class="tog is-on"><i></i>Overlay</span>
+              <span class="seg">Cursor: <b>Signature arc</b></span>
+              <span class="tog"><i></i>Live View</span>
+            </div>
+            <div class="pop__sessions">
+              <span style="--a:#66E9BC"><i></i>Mint</span>
+              <span style="--a:#5CC8FF"><i></i>Sky</span>
+              <span style="--a:#A78BFA"><i></i>Violet</span>
+              <span style="--a:#FF9666"><i></i>Peach</span>
+              <span style="--a:#F6C85F"><i></i>Gold</span>
+              <span style="--a:#F472B6"><i></i>Rose</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Safety ───────────────────────── -->
+    <section class="section" id="safety">
+      <div class="wrap">
+        <header class="head" data-reveal>
+          <p class="eyebrow">Safety</p>
+          <h2 class="h2">Built to fail closed.</h2>
+          <p class="sub">An agent with access to your apps should be easy to reason about. When UseUI isn’t sure, it stops and says so.</p>
+        </header>
+        <div class="grid">
+          <article class="card" data-reveal style="--d:1">
+            <svg class="card__i" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="2"/><rect x="8" y="9" width="13" height="10" rx="2"/></svg>
+            <h3>Background by default</h3>
+            <p>Foreground input needs two keys: you start the server with <code>--allow-foreground</code>, and the agent asks per request. UseUI checks for live human input first and returns focus afterwards.</p>
+          </article>
+          <article class="card" data-reveal style="--d:2">
+            <svg class="card__i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+            <h3>Exact targets</h3>
+            <p>Windows are matched by process ID, window ID, bounds and title. Each step re-checks the element’s identity, role and window before anything is sent.</p>
+          </article>
+          <article class="card" data-reveal style="--d:3">
+            <svg class="card__i" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            <h3>Private by default</h3>
+            <p>Field values and clipboard text are left out of results unless the agent explicitly asks for them. Screenshots and OCR are opt-in, per call.</p>
+          </article>
+          <article class="card" data-reveal style="--d:4">
+            <svg class="card__i" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <h3>No surprise prompts</h3>
+            <p><code>capabilities</code> checks Accessibility, Screen Recording and input permissions with Apple’s preflight APIs, so asking never triggers a system dialog.</p>
+          </article>
+          <article class="card" data-reveal style="--d:5">
+            <svg class="card__i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+            <h3>“Unknown” means stop</h3>
+            <p>If delivery can’t be confirmed, the receipt says <code>unknown</code> and the agent observes again. No blind retries, no double submits.</p>
+          </article>
+          <article class="card" data-reveal style="--d:6">
+            <svg class="card__i" viewBox="0 0 24 24"><path d="M4 12h4l2-5 4 10 2-5h4"/></svg>
+            <h3>No open ports</h3>
+            <p>The browser talks over Chrome Native Messaging. Live telemetry uses a private Unix socket readable only by your user.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Evidence (Paper) ───────────────────────── -->
+    <section class="section section--paper" id="evidence">
+      <div class="wrap">
+        <header class="head head--paper" data-reveal>
+          <p class="eyebrow eyebrow--ink">Evidence</p>
+          <h2 class="h2">Measured, not marketed.</h2>
+          <p class="sub">Every release is checked against a disposable macOS fixture with an independent oracle that knows what should have changed. These are results from the November 2026 runs.</p>
+        </header>
+        <div class="stats">
+          <div class="stat" data-reveal style="--d:1">
+            <p class="stat__n"><span data-count="0">0</span></p>
+            <p class="stat__l">wrong-target actions in 54 scripted trials on the rebuilt runtime</p>
+            <p class="stat__c">The previous server hit the wrong window in 6 of 27.</p>
+          </div>
+          <div class="stat" data-reveal style="--d:2">
+            <p class="stat__n"><span data-count="78">0</span><span class="stat__of">/78</span></p>
+            <p class="stat__l">“confirmed” claims matched the independent oracle</p>
+            <p class="stat__c">When UseUI says confirmed, the fixture agreed every time.</p>
+          </div>
+          <div class="stat" data-reveal style="--d:3">
+            <p class="stat__n"><span data-count="36">0</span><span class="stat__of">/36</span></p>
+            <p class="stat__l">native composition trials passed after remediation</p>
+            <p class="stat__c">Multi-step sequences on one window, one deadline.</p>
+          </div>
+        </div>
+        <p class="fine" data-reveal>
+          We publish the runs that failed too, including what isn’t proven yet. Read the
+          <a href="https://github.com/johnexzy/useui/blob/main/docs/evaluation-results-2026-11-16.md">evaluation report</a> and the
+          <a href="https://github.com/johnexzy/useui/blob/main/docs/per-14-benchmark-comparison.md">benchmark scope</a> before you take our word for it.
+        </p>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Install ───────────────────────── -->
+    <section class="section" id="install">
+      <div class="wrap">
+        <header class="head" data-reveal>
+          <p class="eyebrow">Get started</p>
+          <h2 class="h2">From download to first action.</h2>
+        </header>
+        <div class="install">
+          <ol class="steps">
+            <li data-reveal style="--d:1">
+              <span class="steps__n">1</span>
+              <div>
+                <h3>Install the app</h3>
+                <p>Open the disk image and drag <b>UseUI.app</b> to Applications. Builds are ad-hoc signed and not yet notarized, so macOS asks you to approve the first launch in System Settings › Privacy &amp; Security. Check the SHA-256 against the release first.</p>
+              </div>
+            </li>
+            <li data-reveal style="--d:2">
+              <span class="steps__n">2</span>
+              <div>
+                <h3>Connect your agent</h3>
+                <p>Choose <b>Connect</b>. UseUI adds itself to Claude Code, Claude Desktop, Cursor, Windsurf, VS Code and Antigravity, or copies the config for anything else. Then choose <b>Allow</b> and switch on UseUI in Accessibility, once for every app.</p>
+              </div>
+            </li>
+            <li data-reveal style="--d:3">
+              <span class="steps__n">3</span>
+              <div>
+                <h3>Add the browser bridge <span class="opt">optional</span></h3>
+                <p>Choose <b>Open Chrome</b>, turn on Developer mode and drag the UseUI folder onto the extensions page. The step ticks as soon as the extension connects.</p>
+              </div>
+            </li>
+          </ol>
+
+          <div class="cfg" data-reveal style="--d:2" data-cfg>
+            <div class="cfg__bar">
+              <div class="seg2" role="radiogroup" aria-label="Authority">
+                <button role="radio" aria-checked="true" class="is-on" data-mode="bg">Background only</button>
+                <button role="radio" aria-checked="false" data-mode="fg">Allow foreground</button>
+              </div>
+              <button class="copy" data-copy aria-label="Copy configuration">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.2V3a1.5 1.5 0 0 0-1.5-1.5H3.5A1.5 1.5 0 0 0 2 3v5.5A1.5 1.5 0 0 0 3.5 10h.2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+                <span data-copy-label>Copy</span>
+              </button>
+            </div>
+<pre class="code code--cfg" data-cfg-code></pre>
+            <p class="cfg__note" data-cfg-note></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── FAQ ───────────────────────── -->
+    <section class="section section--faq" id="faq">
+      <div class="wrap faq">
+        <header class="head" data-reveal>
+          <p class="eyebrow">Questions</p>
+          <h2 class="h2">The fine print, up front.</h2>
+        </header>
+        <div class="faq__list" data-reveal style="--d:1">
+          <details>
+            <summary>Will it ever move my mouse or type over me?</summary>
+            <div class="faq__a"><div><p>Not by default. The server starts in background-only mode, where every action goes through Accessibility or the browser bridge. Pointer and keyboard input are possible only if you start it with <code>--allow-foreground</code> and the agent requests foreground for that specific call. Even then UseUI checks for live human input first and restores the previous app’s focus when it finishes.</p></div></div>
+          </details>
+          <details>
+            <summary>Which apps can it control?</summary>
+            <div class="faq__a"><div><p>Apps that expose the macOS Accessibility tree, which covers most AppKit and SwiftUI apps. UseUI switches on Electron’s accessibility automatically, and Chromium browsers get the faster bridge. Controls drawn only as pixels, such as a <code>&lt;canvas&gt;</code>, can be read with OCR; acting on them needs foreground mode.</p></div></div>
+          </details>
+          <details>
+            <summary>What can the agent see?</summary>
+            <div class="faq__a"><div><p>The structure of the window it targets: roles, labels and available actions. Field values and clipboard text are omitted unless requested. Screenshots and OCR need the Screen Recording permission and an explicit request per call.</p></div></div>
+          </details>
+          <details>
+            <summary>What do I need to run it?</summary>
+            <div class="faq__a"><div><p>macOS 13 or later on Apple silicon or Intel. Screenshots and OCR need macOS 14; Live Preview needs 14.2. The app ships as a universal binary with no Node.js or compiler required at runtime.</p></div></div>
+          </details>
+          <details>
+            <summary>Which agents does it work with?</summary>
+            <div class="faq__a"><div><p>Any client that speaks the Model Context Protocol over stdio, including Claude Code, Claude Desktop, Cursor, Windsurf and Antigravity. The app can also install a UseUI skill into a Claude Code project so the agent knows the workflow.</p></div></div>
+          </details>
+          <details>
+            <summary>What does it cost?</summary>
+            <div class="faq__a"><div><p>Nothing. UseUI is open source under the MIT licence. Bug reports and pull requests are welcome on GitHub.</p></div></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── Final CTA ───────────────────────── -->
+    <section class="final">
+      <div class="final__glow" aria-hidden="true"></div>
+      <div class="wrap final__inner" data-reveal>
+        <img class="final__icon" src="assets/app-icon.svg" width="88" height="88" alt="">
+        <h2 class="h2 h2--xl">Give the agent the background.<br><span class="display__soft">Keep the foreground.</span></h2>
+        <div class="hero__cta">
+          <a class="btn btn--mint" href="https://github.com/johnexzy/useui/releases/download/native-v1.1.0/useui-1.1.0-macos-universal.dmg">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Download for macOS
+          </a>
+          <a class="btn btn--ghost" href="https://github.com/johnexzy/useui/releases/tag/native-v1.1.0">Release notes &amp; checksums</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot__inner">
+      <img src="assets/wordmark-dark.svg" width="126" height="50" alt="UseUI">
+      <nav aria-label="Footer">
+        <a href="https://github.com/johnexzy/useui">GitHub</a>
+        <a href="https://github.com/johnexzy/useui/blob/main/docs/runtime.md">Docs</a>
+        <a href="https://github.com/johnexzy/useui/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/johnexzy/useui/tree/main/brand">Brand kit</a>
+        <a href="https://github.com/johnexzy/useui/blob/main/LICENSE">MIT licence</a>
+      </nav>
+      <p>Background control you can follow.</p>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>

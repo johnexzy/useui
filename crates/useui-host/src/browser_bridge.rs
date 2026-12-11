@@ -29,7 +29,19 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub const NATIVE_HOST_NAME: &str = "com.johnoba.useui.browser";
+/// The unpacked extension's ID, fixed by the `key` in its manifest.
 pub const EXTENSION_ID: &str = "gcamfcmoeboaikhohcgfangkkakdelga";
+/// The Chrome Web Store signs the listed extension with its own key, so it has a different ID.
+/// Set `USEUI_STORE_EXTENSION_ID` when building once the store item exists.
+pub const STORE_EXTENSION_ID: Option<&str> = option_env!("USEUI_STORE_EXTENSION_ID");
+
+/// Extensions allowed to start the native host: the unpacked build and, when known, the store build.
+pub fn allowed_origins() -> Vec<String> {
+    std::iter::once(EXTENSION_ID)
+        .chain(STORE_EXTENSION_ID)
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect()
+}
 const MAX_NATIVE_MSG_BYTES: usize = 950_000;
 const MAX_SOCKET_LINE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -438,9 +450,7 @@ pub fn install_native_messaging_manifests(
         "description": "UseUI Browser Accelerator Bridge",
         "path": resolved.to_string_lossy(),
         "type": "stdio",
-        "allowed_origins": [
-            format!("chrome-extension://{EXTENSION_ID}/")
-        ]
+        "allowed_origins": allowed_origins()
     });
     let serialized = serde_json::to_string_pretty(&manifest)? + "\n";
 
@@ -560,5 +570,12 @@ mod tests {
             format!("chrome-extension://{EXTENSION_ID}/")
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn allowed_origins_cover_unpacked_and_store_builds() {
+        let origins = allowed_origins();
+        assert_eq!(origins[0], format!("chrome-extension://{EXTENSION_ID}/"));
+        assert_eq!(origins.len(), 1 + usize::from(STORE_EXTENSION_ID.is_some()));
     }
 }

@@ -1,0 +1,11 @@
+// Marketing site (site/), served as static assets at https://useui.johnoba.com.
+// Cloudflare Workers Builds deploys it on every push to main; `npx wrangler deploy` does the same by hand.
+{
+  "name": "useui-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "useui.johnoba.com", "custom_domain": true }]
+}

@@ -61,23 +61,30 @@ public final class RuntimeSession: @unchecked Sendable {
                 livePreview: Bool = false,
                 menuBar: Bool = false,
                 telemetrySocketPath: String? = nil,
+                visualIdentity: RuntimeVisualIdentity = RuntimeVisualIdentity(),
+                onQuit: @escaping @Sendable () -> Void = {},
+                onQuitAll: @escaping @Sendable () -> Void = {},
                 emit: @escaping @Sendable (Response) -> Void,
                 emitProgress: (@Sendable (UseUIProtocol.Progress) throws -> OutputTicket)? = nil,
                 didShutdown: @escaping @Sendable () -> Void = {}) {
         self.system = system; self.epoch = epoch; self.limits = limits
         self.actions = actions
-        let preview = (livePreview || menuBar) ? RuntimeLivePreview() : nil
-        self.livePreview = livePreview ? preview : nil
+        let preview = (livePreview || menuBar) ? RuntimeLivePreview(autoShow: livePreview, identity: visualIdentity) : nil
+        self.livePreview = preview
 
-        let overlay = visualFeedback ? DesktopActivityOverlay(onActivity: { [weak preview] activity in
+        let overlay = visualFeedback ? DesktopActivityOverlay(identity: visualIdentity, onActivity: { [weak preview] activity in
             preview?.present(activity)
         }) : nil
         let island: MenuBarIsland? = menuBar ? MenuBarIsland(
+            identity: visualIdentity,
             overlayEnabled: visualFeedback,
             onToggleOverlay: { enabled in overlay?.isEnabled = enabled },
             onSelectMotion: { style in overlay?.motionStyle = style },
             onToggleLiveView: { preview?.toggle() },
-            onHideOverlay: { overlay?.hide() }
+            onDuplicateLiveView: { preview?.duplicateView() },
+            onHideOverlay: { overlay?.hide() },
+            onQuit: onQuit,
+            onQuitAll: onQuitAll
         ) : nil
         if let overlay, let island {
             DispatchQueue.main.async { [weak preview] in
@@ -90,9 +97,26 @@ public final class RuntimeSession: @unchecked Sendable {
         self.activityOverlay = overlay
         self.menuBar = island
 
-        if let telemetrySocketPath, !telemetrySocketPath.isEmpty, let island {
+        if let telemetrySocketPath, !telemetrySocketPath.isEmpty, (island != nil || preview != nil || overlay != nil) {
             let listener = TelemetryListener(socketPath: telemetrySocketPath) { event in
-                island.submitHostTelemetry(event)
+                if event.source == "native" && event.phase == "intent" {
+                    if let pid = event.targetPid, let wid = event.targetWindowId {
+                        overlay?.recordIntent(event.label, target: TargetKey(pid: pid, windowId: wid))
+                    }
+                    return
+                }
+                island?.submitHostTelemetry(event)
+                if event.source == "session" {
+                    if event.phase == "complete" {
+                        DispatchQueue.main.async { overlay?.hide() }
+                        preview?.completeTask(
+                            summary: event.label,
+                            outcome: SessionCompletionOutcome(wireValue: event.detail)
+                        )
+                    }
+                } else {
+                    preview?.followBrowser(event)
+                }
             }
             listener.start()
             self.telemetryListener = listener
@@ -127,12 +151,21 @@ public final class RuntimeSession: @unchecked Sendable {
         system.shutdownObservations()
         observations.invalidate()
         activityOverlay?.dismiss()
-        livePreview?.dismiss()
         telemetryListener?.stop()
-        menuBar?.shutdown()
         session = nil
         seen.removeAll()
-        didShutdown()
+        if let livePreview {
+            menuBar?.showSessionEnding()
+            let bar = menuBar
+            let done = didShutdown
+            livePreview.windDownAndDismiss {
+                bar?.shutdown()
+                done()
+            }
+        } else {
+            menuBar?.shutdown()
+            didShutdown()
+        }
     }
 
     private func respond(_ request: Request, _ body: ResponseBody, activity: DesktopActivity? = nil) {
@@ -354,6 +387,23 @@ public final class RuntimeSession: @unchecked Sendable {
             return NativeResult(.act(result), activity: activity)
         case .waitFor(let wait):
             let retained = try observations.lookup(wait.observationId, epoch: epoch, target: wait.target)
+            let waitPrompt: String
+            switch wait.condition {
+            case .elementExists, .elementAbsent: waitPrompt = "Waiting for element…"
+            case .valueEquals, .valueContains: waitPrompt = "Waiting for update…"
+            case .enabled: waitPrompt = "Waiting for control…"
+            case .urlContains: waitPrompt = "Waiting for page…"
+            case .ocrContains: waitPrompt = "Scanning screen…"
+            case .windowAbsent: waitPrompt = "Waiting for window…"
+            }
+            let waitActivity = DesktopActivity.thinking(
+                retained.observation.target,
+                bounds: retained.observation.windowBounds,
+                point: nil,
+                label: waitPrompt
+            )
+            if let activityOverlay { activityOverlay.submit(waitActivity) }
+            else { livePreview?.submit(waitActivity) }
             let started = unixMilliseconds()
             let evaluated = try actions.wait(wait, entry: retained, context: context)
             guard evaluated.outcome == .satisfied else {

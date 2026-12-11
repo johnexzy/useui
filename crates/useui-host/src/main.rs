@@ -160,7 +160,29 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         input_disconnect.cancel();
         input_service.cancel();
     });
+    let custom_session_label = std::env::var("USEUI_SESSION_LABEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let session_lease = useui_host::sessions::SessionLease::acquire(custom_session_label);
+    let session_id = session_lease.identity().clone();
+
     let mut config = Config::new(helper, authority);
+    config.env.push((
+        "USEUI_HOST_PID".into(),
+        std::process::id().to_string().into(),
+    ));
+    config
+        .env
+        .push(("USEUI_SESSION_ID".into(), session_id.id.clone().into()));
+    config.env.push((
+        "USEUI_SESSION_SLOT".into(),
+        session_id.slot.to_string().into(),
+    ));
+    config.env.push((
+        "USEUI_SESSION_LABEL".into(),
+        session_id.label.clone().into(),
+    ));
+
     let in_ci = std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some();
     let explicit_feedback = std::env::var_os("USEUI_VISUAL_FEEDBACK")
         .or_else(|| std::env::var_os("CUA_VISUAL_FEEDBACK"));
@@ -175,6 +197,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .push(("USEUI_VISUAL_FEEDBACK".into(), "1".into()));
     }
     let telemetry = if visual_enabled {
+        // Allow visible Live View panels to complete their closing tick & wind-down animation on EOF.
+        config.shutdown_grace = Duration::from_millis(1500);
         let sock = useui_host::telemetry::telemetry_socket_path();
         config.env.push((
             "USEUI_TELEMETRY_SOCK".into(),
@@ -196,22 +220,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     eprintln!(
         "{}",
-        serde_json::json!({"event":"runtime_started","helperPid":client.helper_pid(),"epoch":client.epoch(),"mode":mode})
+        serde_json::json!({"event":"runtime_started","helperPid":client.helper_pid(),"epoch":client.epoch(),"mode":mode,"sessionSlot":session_id.slot,"sessionLabel":session_id.label})
     );
     let transport = (input, tokio::io::stdout());
-    let result = match Host::with_telemetry(client.clone(), disconnected.clone(), telemetry)
-        .serve_with_ct(transport, service_token)
-        .await
-    {
-        Ok(service) => service
-            .waiting()
+    let result =
+        match Host::with_session(client.clone(), disconnected.clone(), telemetry, session_id)
+            .serve_with_ct(transport, service_token)
             .await
-            .map(|_| ())
-            .map_err(|_| "MCP transport failed"),
-        Err(_) => Err("MCP transport failed"),
-    };
+        {
+            Ok(service) => service
+                .waiting()
+                .await
+                .map(|_| ())
+                .map_err(|_| "MCP transport failed"),
+            Err(_) => Err("MCP transport failed"),
+        };
     disconnected.cancel();
     client.shutdown().await;
+    drop(session_lease);
     signals.abort();
     input_pump.abort();
     result.map_err(Into::into)

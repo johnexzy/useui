@@ -78,7 +78,7 @@ def smoke_host(command, directory, environment, ending):
         send(process, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = call(2, "tools/list", {})["tools"]
         assert {tool["name"] for tool in tools} == {
-            "capabilities", "browser", "targets", "open", "clipboard", "observe", "act", "waitFor"
+            "capabilities", "browser", "targets", "open", "clipboard", "observe", "act", "waitFor", "session"
         }
         epochs = set()
         ids = set()

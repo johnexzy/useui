@@ -5,7 +5,13 @@ description: Use the native UseUI MCP server to launch apps/URLs and inspect or 
 
 # UseUI — Native desktop & browser control
 
-Use the connected server's `capabilities`, `browser`, `targets`, `open`, `clipboard`, `observe`, `act`, and `waitFor` tools. Use the client-provided tool schemas for arguments.
+Use the connected server's `capabilities`, `browser`, `targets`, `open`, `clipboard`, `observe`, `act`, `waitFor`, and `session` tools. Use the client-provided tool schemas for arguments.
+
+## Session lifecycle (`session` tool)
+
+- **Always call `session(action: "complete", summary: "...")`** (with optional `outcome: "completed" | "cancelled" | "failed"`) when you finish a desktop or browser task so UseUI animates the closing tick, winds down Live View windows cleanly, dismisses the thinking cursor, and resets the Menu Bar while keeping the MCP server warm for the next task.
+- Optionally call `session(action: "start", label: "...")` at the start of a multi-step workflow to label the active task in the Menu Bar, and `session(action: "status")` to query current task state, outcome, summary, and timing.
+- Pass short, natural-language `intent` prompts on `browser` calls/steps or native `act` / `observe` / `waitFor` calls (e.g. `intent: "Closing the modal"`, `intent: "Clicking the checkout button"`, `intent: "Scrolling to reviews"`) so the live agent cursor carries clear human context as it moves and thinks.
 
 ## Fast Chromium Browser Accelerator (`browser` tool)
 
@@ -20,6 +26,7 @@ Use the connected server's `capabilities`, `browser`, `targets`, `open`, `clipbo
 ## Launch, find, and observe (Native Mac Apps & Fallback)
 
 1. Check `capabilities` for available permissions, actions, and the installed execution mode (`backgroundRequired` or `foregroundAllowed`).
+   - If `accessibility` is false, ask the user to open UseUI, choose **Allow** under **Allow UseUI**, and switch on UseUI in System Settings. One switch covers every client.
 2. Use `targets` to discover open windows, running/installed apps, and displays:
    - Filter windows by exact `bundleId`, case-insensitive `titleContains` / `ownerContains`, or `unbundledOnly: true` for launcher child processes.
    - Pass `includeOffscreen: true` to include minimized, hidden, or other-Space windows (each target gains an `onScreen` flag).

@@ -277,9 +277,45 @@ public struct BackgroundActions: Sendable {
             return true
         }
 
+        let foregroundPrompt: String
+        let foregroundScrollDir: ScrollDirection?
+        switch step.operation {
+        case .click:
+            foregroundPrompt = "Clicking"
+            foregroundScrollDir = nil
+        case .doubleClick:
+            foregroundPrompt = "Double-clicking"
+            foregroundScrollDir = nil
+        case .rightClick:
+            foregroundPrompt = "Right-clicking"
+            foregroundScrollDir = nil
+        case .hover:
+            foregroundPrompt = "Hovering"
+            foregroundScrollDir = nil
+        case .drag:
+            foregroundPrompt = "Dragging"
+            foregroundScrollDir = nil
+        case .scrollWheel(let wheel):
+            let dir = DesktopActivity.scrollDirection(deltaX: wheel.deltaX, deltaY: wheel.deltaY)
+            foregroundPrompt = "Scrolling \(dir.rawValue)"
+            foregroundScrollDir = dir
+        default:
+            foregroundPrompt = "Acting"
+            foregroundScrollDir = nil
+        }
+
         let approach: ((Point) throws -> Void)? = activityOverlay.map { overlay in
             { point in
-                _ = try overlay.approach(.approaching(control.window, screenPoint: point, label: "Foreground action", isForeground: true), context: context)
+                _ = try overlay.approach(
+                    .approaching(
+                        control.window,
+                        screenPoint: point,
+                        label: foregroundPrompt,
+                        scrollDirection: foregroundScrollDir,
+                        isForeground: true
+                    ),
+                    context: context
+                )
                 try checkLifetime(entry)
             }
         }
@@ -404,8 +440,28 @@ public struct BackgroundActions: Sendable {
         try checkForeground(before, targetPID: handle.target.key.pid)
         try context.check()
         let writing = route == .axSelectedText || (route == .axSetValue && DesktopActivity.textRole(resolved.snapshot.role))
+        let hasModalSheet = entry.observation.elements.contains { $0.role == "AXSheet" }
+        let approachScrollDir: ScrollDirection?
+        switch step.operation {
+        case .scroll(let scrollOp):
+            approachScrollDir = DesktopActivity.scrollDirection(axis: scrollOp.axis, amount: scrollOp.amount)
+        case .scrollToVisible:
+            approachScrollDir = .down
+        default:
+            approachScrollDir = nil
+        }
         let approached = try activityOverlay?.approach(
-            .approaching(handle.target, control: resolved.snapshot.bounds, writing: writing, label: resolved.snapshot.label, isForeground: false),
+            .approaching(
+                handle.target,
+                control: resolved.snapshot.bounds,
+                writing: writing,
+                label: resolved.snapshot.label,
+                role: resolved.snapshot.role,
+                inModal: hasModalSheet,
+                isCancel: route == .axCancel,
+                scrollDirection: approachScrollDir,
+                isForeground: false
+            ),
             context: context
         ) ?? false
         if approached { try checkLifetime(entry) }

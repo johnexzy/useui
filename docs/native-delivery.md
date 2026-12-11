@@ -9,24 +9,28 @@ daemon or replace the existing npm server.
 ## Install from a disk image
 
 Open the local review DMG and drag **UseUI.app** into
-**Applications**. Double-click the installed app and choose **Copy MCP
-Config**. Merge the copied server entry into your MCP client
-configuration and reconnect the client. The setup window uses the app's actual
+**Applications**. Double-click the installed app and choose **Connect**. It adds UseUI to each
+detected MCP client (backing up any config file it changes) and lists them;
+use **Copy config** for other clients. Restart the clients afterwards. The setup window uses the app's actual
 installed path and enables the activity badge and live preview. The MCP client
 launches the runtime when it connects.
 
-In Claude Code Desktop, use **Install Skill…** and select the folder
-you open as your local project. The setup window copies the bundled
-`useui` skill into that project's `.claude/skills/`
-directory. Start or reopen a local Code session in that folder and choose
+Under **Claude Code skill**, choose **Install**. The setup window copies the
+bundled `useui` skill into `~/.claude/skills/`, so every Claude Code
+project can use it. Start or reopen a local Code session in that folder and choose
 `/useui` from the slash menu to invoke it with a task.
 Claude Code can also choose the skill when relevant.
 [Claude Code Desktop skills](https://code.claude.com/docs/en/desktop#use-skills)
 
 The command in the copied configuration is typically
-`/Applications/UseUI.app/Contents/MacOS/useui`. The helper
-ships next to it inside the app. Permission preflight runs in the MCP client's
-launch context. See the permission guidance below if a capability is unavailable.
+`/Applications/UseUI.app/Contents/MacOS/useui`. The runtime ships next to it
+and makes itself the process macOS holds responsible, which macOS attributes to
+UseUI.app, so Accessibility and Screen Recording are granted once to **UseUI**
+for every client. Setup's **Allow** button adds it to System Settings and opens
+the list. Because the app is ad-hoc signed, macOS treats each build as new:
+after an update, choose **Allow** in Setup again, which clears the entry left by
+the old build. The standalone archive runs
+under the permissions of the app that launches it.
 
 Build the DMG and its SHA-256 checksum with:
 
@@ -36,8 +40,10 @@ sh scripts/package-dmg.sh
 
 The default output directory is `.artifacts/dmg-dist`. The script also accepts a
 different output directory. The image and its app are intended for local
-review. The app is ad-hoc signed. Public distribution requires a Developer ID
-Application identity and [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+review and is ad-hoc signed by default. With `USEUI_SIGN_IDENTITY` and
+`USEUI_NOTARY_PROFILE` set, the script signs with a Developer ID and the
+hardened runtime, then notarizes and staples the image. See
+[release.md](release.md).
 
 ## Supported targets and evidence
 
