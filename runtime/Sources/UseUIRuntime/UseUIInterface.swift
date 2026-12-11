@@ -9,6 +9,7 @@ enum UseUIInterface {
     static let fog = NSColor(srgbRed: 147 / 255, green: 163 / 255, blue: 180 / 255, alpha: 1)      // #93A3B4
     static let fogDim = NSColor(srgbRed: 108 / 255, green: 125 / 255, blue: 143 / 255, alpha: 1)   // #6C7D8F
 
+    @MainActor
     static func label(_ text: String, size: CGFloat = 12.5, weight: NSFont.Weight = .regular,
                       color: NSColor = UseUIBrand.paper) -> NSTextField {
         let field = NSTextField(labelWithString: text)
@@ -20,6 +21,7 @@ enum UseUIInterface {
         return field
     }
 
+    @MainActor
     static func sectionHeader(_ text: String) -> NSTextField {
         let field = NSTextField(labelWithString: "")
         field.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
@@ -30,6 +32,7 @@ enum UseUIInterface {
         return field
     }
 
+    @MainActor
     static func symbol(_ name: String, size: CGFloat = 11, weight: NSFont.Weight = .medium,
                        color: NSColor = fog) -> NSImageView {
         let view = NSImageView()
@@ -40,6 +43,7 @@ enum UseUIInterface {
         return view
     }
 
+    @MainActor
     static func separator() -> NSView {
         let view = FilledView(color: line)
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -48,6 +52,7 @@ enum UseUIInterface {
     }
 
     /// Rounded square that holds a source symbol in activity rows.
+    @MainActor
     static func iconTile(_ symbolName: String, tint: NSColor = fog) -> NSView {
         let tile = FilledView(color: raised, radius: 6)
         let icon = symbol(symbolName, size: 10.5, color: tint)
