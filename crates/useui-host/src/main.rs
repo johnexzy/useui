@@ -1,16 +1,17 @@
 use rmcp::ServiceExt;
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
     task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::sync::CancellationToken;
-use useui_client::{Client, Config};
-use useui_host::Host;
+use useui_host::{
+    Host,
+    runtime::{RuntimeLaunchConfig, RuntimeManager, parse_idle_timeouts},
+};
 use useui_protocol::{Authority, ExecutionMode};
 
 struct ConnectionReader<R> {
@@ -68,6 +69,22 @@ fn main() {
     }
 }
 
+fn validate_helper_path(helper: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let meta = std::fs::metadata(helper)
+        .map_err(|e| format!("Native helper '{}' is unavailable: {e}", helper.display()))?;
+    if !meta.is_file() {
+        return Err(format!("Native helper '{}' is not a regular file", helper.display()).into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!("Native helper '{}' is not executable", helper.display()).into());
+        }
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // Chrome launches Native Messaging hosts with `chrome-extension://<id>/` as argv[1].
@@ -117,6 +134,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err("Unknown host argument; use --help".into()),
         }
     }
+    validate_helper_path(&helper)?;
+
     let authority = Authority {
         grant_id: format!(
             "host-{}-{}",
@@ -145,7 +164,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         signal_disconnect.cancel();
         signal_service.cancel();
     });
-    // Monitor stdin before native hello. The bounded pipe also preserves input read ahead.
+    // Monitor stdin before serving. The bounded pipe also preserves input read ahead.
     let (input, mut feed) = tokio::io::duplex(64 * 1024);
     let mut reader = ConnectionReader {
         inner: tokio::io::stdin(),
@@ -163,25 +182,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let custom_session_label = std::env::var("USEUI_SESSION_LABEL")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let session_lease = useui_host::sessions::SessionLease::acquire(custom_session_label);
-    let session_id = session_lease.identity().clone();
-
-    let mut config = Config::new(helper, authority);
-    config.env.push((
-        "USEUI_HOST_PID".into(),
-        std::process::id().to_string().into(),
-    ));
-    config
-        .env
-        .push(("USEUI_SESSION_ID".into(), session_id.id.clone().into()));
-    config.env.push((
-        "USEUI_SESSION_SLOT".into(),
-        session_id.slot.to_string().into(),
-    ));
-    config.env.push((
-        "USEUI_SESSION_LABEL".into(),
-        session_id.label.clone().into(),
-    ));
 
     let in_ci = std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some();
     let explicit_feedback = std::env::var_os("USEUI_VISUAL_FEEDBACK")
@@ -191,53 +191,42 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("1") | Some("true") | Some("TRUE") | Some("on") => true,
         _ => !in_ci,
     };
-    if visual_enabled && explicit_feedback.is_none() {
-        config
-            .env
-            .push(("USEUI_VISUAL_FEEDBACK".into(), "1".into()));
-    }
-    let telemetry = if visual_enabled {
+    let (idle_timeout, completed_idle_timeout) = parse_idle_timeouts();
+    let launch_config = RuntimeLaunchConfig {
+        helper,
+        authority,
+        visual_enabled,
+        set_visual_env: explicit_feedback.is_none(),
+        custom_session_label,
+        idle_timeout,
+        completed_idle_timeout,
         // Allow visible Live View panels to complete their closing tick & wind-down animation on EOF.
-        config.shutdown_grace = Duration::from_millis(1500);
-        let sock = useui_host::telemetry::telemetry_socket_path();
-        config.env.push((
-            "USEUI_TELEMETRY_SOCK".into(),
-            sock.as_os_str().to_os_string(),
-        ));
-        useui_host::telemetry::TelemetryClient::new(sock)
-    } else {
-        useui_host::telemetry::TelemetryClient::disabled()
+        shutdown_grace: if visual_enabled {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_millis(250)
+        },
+        registry_dir: None,
     };
-
-    let client = match Client::spawn_with_cancellation(config, disconnected.clone()).await {
-        Ok(client) => Arc::new(client),
-        Err(_) if disconnected.is_cancelled() => {
-            signals.abort();
-            input_pump.abort();
-            return Ok(());
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let runtime = RuntimeManager::new_lazy(launch_config, disconnected.clone());
     eprintln!(
         "{}",
-        serde_json::json!({"event":"runtime_started","helperPid":client.helper_pid(),"epoch":client.epoch(),"mode":mode,"sessionSlot":session_id.slot,"sessionLabel":session_id.label})
+        serde_json::json!({"event":"host_ready","mode":mode,"lazy":true})
     );
     let transport = (input, tokio::io::stdout());
-    let result =
-        match Host::with_session(client.clone(), disconnected.clone(), telemetry, session_id)
-            .serve_with_ct(transport, service_token)
+    let result = match Host::lazy(runtime.clone(), disconnected.clone())
+        .serve_with_ct(transport, service_token)
+        .await
+    {
+        Ok(service) => service
+            .waiting()
             .await
-        {
-            Ok(service) => service
-                .waiting()
-                .await
-                .map(|_| ())
-                .map_err(|_| "MCP transport failed"),
-            Err(_) => Err("MCP transport failed"),
-        };
+            .map(|_| ())
+            .map_err(|_| "MCP transport failed"),
+        Err(_) => Err("MCP transport failed"),
+    };
     disconnected.cancel();
-    client.shutdown().await;
-    drop(session_lease);
+    runtime.shutdown().await;
     signals.abort();
     input_pump.abort();
     result.map_err(Into::into)

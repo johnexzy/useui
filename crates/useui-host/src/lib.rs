@@ -1,6 +1,7 @@
 //! MCP adapts public arguments to the same typed client used by Rust callers.
 pub mod browser_bridge;
 mod compact;
+pub mod runtime;
 pub mod sessions;
 pub mod telemetry;
 use browser_bridge::BrowserBridgeClient;
@@ -11,6 +12,7 @@ use rmcp::{
     service::RequestContext,
     tool, tool_handler, tool_router,
 };
+use runtime::RuntimeManager;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +26,7 @@ use std::{
 };
 use telemetry::TelemetryClient;
 use tokio_util::sync::CancellationToken;
-use useui_client::Client;
+use useui_client::{Client, ClientErrorKind};
 use useui_protocol::*;
 
 fn default_budget() -> u32 {
@@ -374,10 +376,8 @@ fn unix_now_ms() -> u64 {
 
 #[derive(Clone)]
 pub struct Host {
-    client: Arc<Client>,
+    runtime: Arc<RuntimeManager>,
     browser_bridge: BrowserBridgeClient,
-    telemetry: TelemetryClient,
-    session: SessionIdentity,
     task: Arc<Mutex<TaskState>>,
     disconnected: CancellationToken,
     trace_count: Arc<AtomicUsize>,
@@ -495,11 +495,14 @@ impl Host {
         telemetry: TelemetryClient,
         session: SessionIdentity,
     ) -> Self {
+        let runtime = RuntimeManager::from_active(client, telemetry, session, disconnected.clone());
+        Self::lazy(runtime, disconnected)
+    }
+
+    pub fn lazy(runtime: Arc<RuntimeManager>, disconnected: CancellationToken) -> Self {
         Self {
-            client,
+            runtime,
             browser_bridge: BrowserBridgeClient::new(),
-            telemetry,
-            session,
             task: Arc::new(Mutex::new(TaskState::default())),
             disconnected,
             trace_count: Arc::new(AtomicUsize::new(0)),
@@ -513,6 +516,7 @@ impl Host {
         body: RequestBody,
         budget_ms: u32,
         context: RequestContext<RoleServer>,
+        native_intent: Option<(&'static str, TargetKey, String)>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         let Ok(_permit) = self.admission.try_acquire() else {
@@ -524,7 +528,7 @@ impl Host {
         validate_public(&body, budget_ms)?;
         if (matches!(&body, RequestBody::Act(act) if act.foreground)
             || matches!(&body, RequestBody::Open(open) if open.activate))
-            && self.client.execution_mode() != ExecutionMode::ForegroundAllowed
+            && self.runtime.execution_mode() != ExecutionMode::ForegroundAllowed
         {
             return Ok(before_native_error(
                 ErrorCode::AuthorityDenied,
@@ -563,7 +567,32 @@ impl Host {
             forward_token.cancel();
         });
         let cancellation = RequestCancellation { token, forwarder };
-        let Some(remaining) = Duration::from_millis(budget_ms.into())
+        let call_budget = Duration::from_millis(budget_ms.into());
+        let (rt, _call_guard) = match self
+            .runtime
+            .ensure_active_call(cancellation.token.clone(), Some(call_budget))
+            .await
+        {
+            Ok(active) => active,
+            Err(error) => {
+                if self.trace_count.fetch_add(1, Ordering::Relaxed) < 256 {
+                    eprintln!(
+                        "{}",
+                        json!({"event":"tool_failed","route":"rust_host","method":method,
+                    "elapsedMs":started.elapsed().as_secs_f64()*1000.0,"code":error.kind.as_str()})
+                    );
+                }
+                return Ok(CallToolResult::structured_error(
+                    json!({"version":VERSION,"route":"rust_host",
+                    "error":{"code":error.kind.as_str(),"message":error.message},"uncertainty":error.uncertainty}),
+                ));
+            }
+        };
+        if let Some((action_kind, target, label)) = native_intent {
+            rt.telemetry
+                .emit_native_intent(target.pid, target.window_id, action_kind, &label);
+        }
+        let Some(remaining) = call_budget
             .checked_sub(started.elapsed())
             .filter(|remaining| remaining.as_millis() > 0)
         else {
@@ -572,7 +601,7 @@ impl Host {
                 "Request budget exhausted before native handoff",
             ));
         };
-        let response = self
+        let response = rt
             .client
             .call(body, remaining, cancellation.token.clone())
             .await;
@@ -587,7 +616,7 @@ impl Host {
                     ),
                     _ => (None, None, None),
                 };
-                let native_elapsed = self
+                let native_elapsed = rt
                     .client
                     .diagnostics()
                     .traces
@@ -609,6 +638,16 @@ impl Host {
                 native_receipt(response, is_error)
             }
             Err(error) => {
+                if !self.disconnected.is_cancelled()
+                    && matches!(
+                        error.kind,
+                        ClientErrorKind::HelperDied
+                            | ClientErrorKind::Closed
+                            | ClientErrorKind::ProtocolError
+                    )
+                {
+                    rt.mark_unhealthy();
+                }
                 if trace {
                     eprintln!(
                         "{}",
@@ -633,7 +672,12 @@ impl Host {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let mut res = self
-            .execute(RequestBody::Capabilities(Empty {}), args.budget_ms, context)
+            .execute(
+                RequestBody::Capabilities(Empty {}),
+                args.budget_ms,
+                context,
+                None,
+            )
             .await?;
         if res.is_error != Some(true) {
             let ext = self.browser_bridge.status().await;
@@ -672,6 +716,7 @@ impl Host {
             }),
             args.budget_ms,
             context,
+            None,
         )
         .await
     }
@@ -684,19 +729,12 @@ impl Host {
         Parameters(args): Parameters<ObserveArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(intent) = args
+        let intent = args
             .intent
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            self.telemetry.emit_native_intent(
-                args.target.pid,
-                args.target.window_id,
-                "observe",
-                intent,
-            );
-        }
+            .map(|label| ("observe", args.target.clone(), label.to_owned()));
         self.execute(
             RequestBody::Observe(ObserveRequest {
                 target: args.target,
@@ -714,6 +752,7 @@ impl Host {
             }),
             args.budget_ms,
             context,
+            intent,
         )
         .await
     }
@@ -726,19 +765,12 @@ impl Host {
         Parameters(args): Parameters<ActArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(intent) = args
+        let intent = args
             .intent
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            self.telemetry.emit_native_intent(
-                args.target.pid,
-                args.target.window_id,
-                "act",
-                intent,
-            );
-        }
+            .map(|label| ("act", args.target.clone(), label.to_owned()));
         self.execute(
             RequestBody::Act(ActRequest {
                 grant_id: String::new(),
@@ -751,6 +783,7 @@ impl Host {
             }),
             args.budget_ms,
             context,
+            intent,
         )
         .await
     }
@@ -764,19 +797,12 @@ impl Host {
         Parameters(args): Parameters<WaitArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if let Some(intent) = args
+        let intent = args
             .intent
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            self.telemetry.emit_native_intent(
-                args.target.pid,
-                args.target.window_id,
-                "waitFor",
-                intent,
-            );
-        }
+            .map(|label| ("waitFor", args.target.clone(), label.to_owned()));
         self.execute(
             RequestBody::WaitFor(WaitRequest {
                 observation_id: args.observation_id,
@@ -787,6 +813,7 @@ impl Host {
             }),
             args.budget_ms,
             context,
+            intent,
         )
         .await
     }
@@ -811,6 +838,7 @@ impl Host {
             }),
             args.budget_ms,
             context,
+            None,
         )
         .await
     }
@@ -834,6 +862,7 @@ impl Host {
             }),
             args.budget_ms,
             context,
+            None,
         )
         .await
     }
@@ -941,16 +970,70 @@ impl Host {
         {
             params.insert("intent".into(), json!(v));
         }
+        let token = self.disconnected.child_token();
+        if context.ct.is_cancelled() {
+            token.cancel();
+        }
+        let forward_token = token.clone();
+        let forwarder = tokio::spawn(async move {
+            context.ct.cancelled().await;
+            forward_token.cancel();
+        });
+        let cancellation = RequestCancellation { token, forwarder };
+
+        let budget = Duration::from_millis(args.budget_ms.into());
+
+        // Read-only listTabs stays zero-runtime; active browser work lazily wakes the runtime
+        // when visual feedback is enabled so Live View and the unified Menu Bar follow browser tabs.
+        let active_call = if action_name != "listTabs" && self.runtime.visual_enabled() {
+            match self
+                .runtime
+                .ensure_active_call(cancellation.token.clone(), Some(budget))
+                .await
+            {
+                Ok(active) => Some(active),
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        json!({
+                            "event": "visual_runtime_unavailable",
+                            "tool": "browser",
+                            "action": action_name,
+                            "code": error.kind.as_str(),
+                            "message": error.message,
+                        })
+                    );
+                    None
+                }
+            }
+        } else {
+            self.runtime.current_active().await.map(|rt| {
+                let guard = rt.begin_call();
+                (rt, guard)
+            })
+        };
+        let (session_id, telemetry) = match &active_call {
+            Some((rt, _)) => (rt.session.clone(), rt.telemetry.clone()),
+            None => (
+                if action_name != "listTabs" {
+                    self.runtime.ensure_browser_session_identity()
+                } else {
+                    self.runtime.idle_session_identity()
+                },
+                TelemetryClient::disabled(),
+            ),
+        };
+
         // Attach deterministic multi-agent session metadata so concurrent MCP hosts
         // get distinct Chrome tab groups, dedicated windows, and cursor accent colors.
         params.insert(
             "_session".into(),
             json!({
-                "id": self.session.id,
-                "slot": self.session.slot,
-                "label": self.session.label,
-                "color": self.session.chrome_color,
-                "accent": self.session.accent_hex,
+                "id": session_id.id,
+                "slot": session_id.slot,
+                "label": session_id.label,
+                "color": session_id.chrome_color,
+                "accent": session_id.accent_hex,
             }),
         );
 
@@ -979,31 +1062,18 @@ impl Host {
                 .lock()
                 .expect("task state mutex")
                 .mark_active(unix_now_ms(), None);
-            self.telemetry
-                .emit_browser_rich(telemetry::BrowserTelemetry {
-                    phase: "active",
-                    label: &summary_label,
-                    detail: Some(action_name),
-                    url: req_first_url.as_deref(),
-                    tab_id: req_tab_id,
-                    tab_active: params.get("active").and_then(Value::as_bool),
-                    action_kind: Some(action_name),
-                    pages: req_batch_pages.clone(),
-                    ..Default::default()
-                });
+            telemetry.emit_browser_rich(telemetry::BrowserTelemetry {
+                phase: "active",
+                label: &summary_label,
+                detail: Some(action_name),
+                url: req_first_url.as_deref(),
+                tab_id: req_tab_id,
+                tab_active: params.get("active").and_then(Value::as_bool),
+                action_kind: Some(action_name),
+                pages: req_batch_pages.clone(),
+                ..Default::default()
+            });
         }
-
-        let token = self.disconnected.child_token();
-        if context.ct.is_cancelled() {
-            token.cancel();
-        }
-        let forward_token = token.clone();
-        let forwarder = tokio::spawn(async move {
-            context.ct.cancelled().await;
-            forward_token.cancel();
-        });
-        let cancellation = RequestCancellation { token, forwarder };
-        let budget = Duration::from_millis(args.budget_ms.into());
 
         match self
             .browser_bridge
@@ -1095,25 +1165,24 @@ impl Host {
                         .as_ref()
                         .and_then(|m| m.get("windowBounds"))
                         .cloned();
-                    self.telemetry
-                        .emit_browser_rich(telemetry::BrowserTelemetry {
-                            phase: "done",
-                            label: narration,
-                            detail: title,
-                            url,
-                            tab_id,
-                            tab_title: title,
-                            tab_active,
-                            dedicated_window,
-                            action_kind: Some(kind),
-                            scroll_direction,
-                            window_bounds,
-                            snippet,
-                            pages,
-                            nx,
-                            ny,
-                            frame_base64: preview_frame.as_deref(),
-                        });
+                    telemetry.emit_browser_rich(telemetry::BrowserTelemetry {
+                        phase: "done",
+                        label: narration,
+                        detail: title,
+                        url,
+                        tab_id,
+                        tab_title: title,
+                        tab_active,
+                        dedicated_window,
+                        action_kind: Some(kind),
+                        scroll_direction,
+                        window_bounds,
+                        snippet,
+                        pages,
+                        nx,
+                        ny,
+                        frame_base64: preview_frame.as_deref(),
+                    });
                 }
                 let text = compact::format_browser_result(action_name, &data);
                 let mut result = CallToolResult::structured(json!({
@@ -1127,15 +1196,14 @@ impl Host {
             }
             Err(err) => {
                 if action_name != "listTabs" {
-                    self.telemetry
-                        .emit_browser_rich(telemetry::BrowserTelemetry {
-                            phase: "error",
-                            label: &summary_label,
-                            detail: Some(err.code),
-                            url: req_url.as_deref(),
-                            action_kind: Some(action_name),
-                            ..Default::default()
-                        });
+                    telemetry.emit_browser_rich(telemetry::BrowserTelemetry {
+                        phase: "error",
+                        label: &summary_label,
+                        detail: Some(err.code),
+                        url: req_url.as_deref(),
+                        action_kind: Some(action_name),
+                        ..Default::default()
+                    });
                 }
                 Ok(CallToolResult::structured_error(json!({
                     "version": VERSION,
@@ -1153,6 +1221,7 @@ impl Host {
     async fn session(
         &self,
         Parameters(args): Parameters<SessionArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let now_ms = unix_now_ms();
         let clean_label = args
@@ -1164,29 +1233,73 @@ impl Host {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let token = self.disconnected.child_token();
+        if context.ct.is_cancelled() {
+            token.cancel();
+        }
+        let forward_token = token.clone();
+        let forwarder = tokio::spawn(async move {
+            context.ct.cancelled().await;
+            forward_token.cancel();
+        });
+        let cancellation = RequestCancellation { token, forwarder };
+
+        let active_rt = match args.action {
+            SessionAction::Start if self.runtime.visual_enabled() => match self
+                .runtime
+                .ensure_active_call(cancellation.token.clone(), None)
+                .await
+            {
+                Ok((rt, _guard)) => Some(rt),
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        json!({
+                            "event": "visual_runtime_unavailable",
+                            "tool": "session",
+                            "action": "start",
+                            "code": error.kind.as_str(),
+                            "message": error.message,
+                        })
+                    );
+                    None
+                }
+            },
+            SessionAction::Start | SessionAction::Complete | SessionAction::Status => {
+                self.runtime.current_active().await
+            }
+        };
+        let (session_id, telemetry) = match &active_rt {
+            Some(rt) => (rt.session.clone(), rt.telemetry.clone()),
+            None => (
+                self.runtime.idle_session_identity(),
+                TelemetryClient::disabled(),
+            ),
+        };
+
         let snapshot = {
             let mut guard = self.task.lock().expect("task state mutex");
             match args.action {
                 SessionAction::Start => {
                     guard.mark_active(now_ms, clean_label.clone());
                     let display = guard.task_label.as_deref().unwrap_or("Thinking…");
-                    self.telemetry.emit_session(
+                    telemetry.emit_session(
                         "start",
                         display,
-                        Some(&self.session.label),
+                        Some(&session_id.label),
                         "sessionStart",
                     );
                     let bridge = self.browser_bridge.clone();
                     let label_owned = display.to_string();
                     let session_payload = json!({
-                        "id": self.session.id,
-                        "slot": self.session.slot,
-                        "label": self.session.label,
-                        "color": self.session.chrome_color,
-                        "accent": self.session.accent_hex,
+                        "id": session_id.id,
+                        "slot": session_id.slot,
+                        "label": session_id.label,
+                        "color": session_id.chrome_color,
+                        "accent": session_id.accent_hex,
                     });
+                    let cancel = self.disconnected.child_token();
                     tokio::spawn(async move {
-                        let cancel = CancellationToken::new();
                         let _ = bridge
                             .call(
                                 "startSession",
@@ -1207,25 +1320,28 @@ impl Host {
                         .summary
                         .as_deref()
                         .unwrap_or_else(|| outcome.default_label());
-                    self.telemetry.emit_session(
+                    telemetry.emit_session(
                         "complete",
                         display,
                         Some(outcome.as_str()),
                         "sessionComplete",
                     );
+                    if let Some(rt) = &active_rt {
+                        rt.mark_completed();
+                    }
                     let bridge = self.browser_bridge.clone();
                     let summary_owned = display.to_string();
                     let outcome_str = outcome.as_str().to_string();
-                    let session_id = self.session.id.clone();
+                    let session_id_owned = session_id.id.clone();
+                    let cancel = self.disconnected.child_token();
                     tokio::spawn(async move {
-                        let cancel = CancellationToken::new();
                         let _ = bridge
                             .call(
                                 "completeSession",
                                 json!({
                                     "summary": summary_owned,
                                     "outcome": outcome_str,
-                                    "_session": { "id": session_id },
+                                    "_session": { "id": session_id_owned },
                                 }),
                                 Duration::from_millis(450),
                                 cancel,
@@ -1240,10 +1356,10 @@ impl Host {
 
         let state_str = snapshot.state_name();
         let data = json!({
-            "sessionId": self.session.id,
-            "slot": self.session.slot,
-            "label": self.session.label,
-            "accent": self.session.accent_hex,
+            "sessionId": session_id.id,
+            "slot": session_id.slot,
+            "label": session_id.label,
+            "accent": session_id.accent_hex,
             "state": state_str,
             "taskLabel": snapshot.task_label,
             "outcome": snapshot.outcome.map(TaskOutcome::as_str),
@@ -1254,19 +1370,19 @@ impl Host {
         });
         let text = match args.action {
             SessionAction::Start => match &snapshot.task_label {
-                Some(lbl) => format!("session started ({}) label=\"{lbl}\"", self.session.label),
-                None => format!("session started ({})", self.session.label),
+                Some(lbl) => format!("session started ({}) label=\"{lbl}\"", session_id.label),
+                None => format!("session started ({})", session_id.label),
             },
             SessionAction::Complete => match &snapshot.summary {
                 Some(summary) => format!(
                     "session {} ({}) summary=\"{summary}\"",
-                    state_str, self.session.label
+                    state_str, session_id.label
                 ),
-                None => format!("session {} ({})", state_str, self.session.label),
+                None => format!("session {} ({})", state_str, session_id.label),
             },
             SessionAction::Status => format!(
                 "session {} ({}) state={}",
-                self.session.id, self.session.label, state_str
+                session_id.id, session_id.label, state_str
             ),
         };
         let mut result = CallToolResult::structured(json!({

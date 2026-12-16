@@ -153,13 +153,21 @@ pub struct BrowserTelemetry<'a> {
 }
 
 pub fn telemetry_socket_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library")
-        .join("Caches")
-        .join("com.johnoba.useui")
-        .join(format!("telemetry-{}.sock", std::process::id()))
+    telemetry_socket_path_in(&crate::sessions::default_cache_dir())
+}
+
+pub fn telemetry_socket_path_in(cache_dir: &std::path::Path) -> PathBuf {
+    cache_dir.join(format!("telemetry-{}.sock", std::process::id()))
+}
+
+pub fn telemetry_socket_path_for_generation(
+    cache_dir: &std::path::Path,
+    generation: u64,
+) -> PathBuf {
+    cache_dir.join(format!(
+        "telemetry-{}-{generation}.sock",
+        std::process::id()
+    ))
 }
 
 pub fn describe_browser_call(action: &str, params: &serde_json::Map<String, Value>) -> String {

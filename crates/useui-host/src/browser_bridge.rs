@@ -213,13 +213,6 @@ impl Drop for SocketGuard {
     }
 }
 
-fn current_uid() -> u32 {
-    // Obtain current effective UID via metadata on `/dev/null`? No, check std::fs::metadata on our own socket dir
-    // or spawn-free nix? Even cleaner: on Unix we can check the UID of our newly created 0700 directory!
-    // Wait: we also have `libc` indirectly or `fs::metadata` on the socket we just created!
-    0
-}
-
 fn socket_owner_uid(path: &Path) -> io::Result<u32> {
     use std::os::unix::fs::MetadataExt;
     Ok(fs::metadata(path)?.uid())
@@ -310,8 +303,6 @@ pub async fn run_native_messaging_host() -> Result<(), Box<dyn std::error::Error
         }
         sig_shutdown.cancel();
     });
-
-    let _ = current_uid;
 
     // Accept local same-UID MCP client connections and multiplex requests to Chrome.
     loop {

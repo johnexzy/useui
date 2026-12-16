@@ -54,7 +54,12 @@ test("installed Rust MCP host keeps one native epoch and rejects model policy up
       assert.equal(tool.inputSchema.additionalProperties, false);
       for (const forbidden of ["grantId", "mode", "epoch", "authority"]) assert.equal(tool.inputSchema.properties[forbidden], undefined);
     }
+    assert.equal(listed.result.tools.length, 9);
+    // Idle MCP sessions (initialize + tools/list) must NOT spawn useui-runtime yet.
+    assert.equal(session.helperPid, undefined);
+    assert.equal(session.runtimeStartedEvents.length, 0);
     const results = await Promise.all(Array.from({ length: 8 }, () => session.tool("capabilities")));
+    assert.equal(session.runtimeStartedEvents.length, 1);
     const responses = results.map((r) => r.result.structuredContent);
     assert.equal(new Set(responses.map((r) => r.id)).size, 8);
     assert.equal(new Set(responses.map((r) => r.epoch)).size, 1);
@@ -130,6 +135,9 @@ test("helper death is surfaced without automatic restart", { timeout: 10000 }, a
   const session = new Session();
   try {
     await session.initialize();
+    const initial = await session.tool("capabilities");
+    assert.equal(initial.result.isError, false);
+    assert.ok(session.helperPid);
     process.kill(session.helperPid, "SIGKILL");
     const response = await session.tool("capabilities");
     assert.equal(response.result.isError, true);
@@ -137,6 +145,7 @@ test("helper death is surfaced without automatic restart", { timeout: 10000 }, a
     const again = await session.tool("capabilities");
     assert.equal(again.result.isError, true);
     assert.equal(alive(session.helperPid), false);
+    assert.equal(session.runtimeStartedEvents.length, 1);
   } finally { await session.close(); }
 });
 
@@ -196,6 +205,9 @@ for (const signal of [null, "SIGINT", "SIGTERM"]) {
     const helper = await fakeHelper("handshake_hang");
     const session = new Session(["--helper", helper.program]);
     try {
+      await session.initialize();
+      // Trigger lazy helper startup (which stalls during hello) without awaiting the call.
+      session.tool("capabilities").catch(() => {});
       session.helperPid = await helper.pid();
       const started = performance.now();
       await session.close(signal);
@@ -206,3 +218,224 @@ for (const signal of [null, "SIGINT", "SIGTERM"]) {
     }
   });
 }
+
+test("idle MCP session never spawns runtime or acquires session lease", { timeout: 10000 }, async () => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "useui-idle-cache-"));
+  const session = new Session([], { USEUI_CACHE_DIR: cacheDir });
+  try {
+    await session.initialize();
+    await session.request("tools/list", {});
+    const status = await session.tool("session", { action: "status" });
+    assert.equal(status.result.isError, false);
+    assert.equal(status.result.structuredContent.data.state, "idle");
+    const browserStatus = await session.tool("browser", { action: "status" });
+    assert.equal(browserStatus.result.isError, false);
+    const completeIdle = await session.tool("session", { action: "complete", summary: "Nothing to do" });
+    assert.equal(completeIdle.result.isError, false);
+    assert.equal(session.helperPid, undefined);
+    assert.equal(session.runtimeStartedEvents.length, 0);
+    await assert.rejects(fs.access(path.join(cacheDir, "sessions.json")));
+  } finally {
+    await session.close();
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("idle hibernation reaps helper, releases lease, and wakes cleanly on next call", { timeout: 10000 }, async () => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "useui-hibernate-cache-"));
+  const session = new Session([], {
+    USEUI_CACHE_DIR: cacheDir,
+    USEUI_VISUAL_FEEDBACK: "0",
+    USEUI_IDLE_TIMEOUT_MS: "400",
+  });
+  try {
+    await session.initialize();
+    const first = await session.tool("capabilities");
+    assert.equal(first.result.isError, false);
+    const firstPid = session.helperPid;
+    const firstEpoch = first.result.structuredContent.epoch;
+    assert.ok(firstPid && alive(firstPid));
+
+    // Wait for idle hibernation event (<= 2s).
+    for (let i = 0; i < 60 && session.hibernatedEvents.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(session.hibernatedEvents.length, 1);
+    assert.equal(session.hibernatedEvents[0].helperPid, firstPid);
+    assert.equal(alive(firstPid), false);
+
+    // Session lease should be released after hibernation.
+    const records = JSON.parse(await fs.readFile(path.join(cacheDir, "sessions.json"), "utf8"));
+    assert.equal(records.length, 0);
+
+    // Next call cleanly spawns a fresh runtime with a new epoch.
+    const second = await session.tool("capabilities");
+    assert.equal(second.result.isError, false);
+    assert.equal(session.runtimeStartedEvents.length, 2);
+    assert.notEqual(second.result.structuredContent.epoch, firstEpoch);
+    assert.ok(alive(session.helperPid));
+  } finally {
+    await session.close();
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent active sessions elect one menu bar leader and fail over cleanly", { timeout: 15000 }, async () => {
+  // Keep path short for macOS AF_UNIX sun_path (104-byte limit).
+  const cacheDir = await fs.mkdtemp(path.join("/tmp", "useui-mb-"));
+  const env = { USEUI_CACHE_DIR: cacheDir, USEUI_VISUAL_FEEDBACK: "1", USEUI_MENUBAR: "1" };
+  const first = new Session([], env);
+  const second = new Session([], env);
+  try {
+    await Promise.all([first.initialize(), second.initialize()]);
+    // Neither idle session holds the menu bar lock yet.
+    await assert.rejects(fs.access(path.join(cacheDir, "menubar.lock")));
+
+    await first.tool("capabilities");
+    assert.ok(first.helperPid);
+    const lockPath = path.join(cacheDir, "menubar.lock");
+    let leaderPid = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const text = (await fs.readFile(lockPath, "utf8")).trim();
+        if (text) { leaderPid = Number(text); break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(leaderPid, first.helperPid);
+
+    // Second active session becomes a follower — leader stays first.helperPid.
+    await second.tool("capabilities");
+    assert.ok(second.helperPid);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(Number((await fs.readFile(lockPath, "utf8")).trim()), first.helperPid);
+
+    // Closing the leader cleanly hands leadership over to the second runtime.
+    await first.close();
+    let newLeader = null;
+    for (let i = 0; i < 40; i++) {
+      const text = (await fs.readFile(lockPath, "utf8")).trim();
+      if (Number(text) === second.helperPid) { newLeader = Number(text); break; }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(newLeader, second.helperPid);
+  } finally {
+    await first.close().catch(() => {});
+    await second.close().catch(() => {});
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("session complete triggers shorter session_completed_idle hibernation", { timeout: 10000 }, async () => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "useui-completed-cache-"));
+  const session = new Session([], {
+    USEUI_CACHE_DIR: cacheDir,
+    USEUI_VISUAL_FEEDBACK: "0",
+    USEUI_IDLE_TIMEOUT_MS: "5000",
+    USEUI_COMPLETED_IDLE_TIMEOUT_MS: "250",
+  });
+  try {
+    await session.initialize();
+    const first = await session.tool("capabilities");
+    assert.equal(first.result.isError, false);
+    const firstPid = session.helperPid;
+    assert.ok(firstPid && alive(firstPid));
+
+    const started = performance.now();
+    const completed = await session.tool("session", { action: "complete", summary: "Finished task" });
+    assert.equal(completed.result.isError, false);
+    assert.equal(completed.result.structuredContent.data.state, "completed");
+
+    for (let i = 0; i < 60 && session.hibernatedEvents.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const elapsed = performance.now() - started;
+    assert.equal(session.hibernatedEvents.length, 1);
+    assert.equal(session.hibernatedEvents[0].reason, "session_completed_idle");
+    assert.equal(session.hibernatedEvents[0].helperPid, firstPid);
+    assert.equal(alive(firstPid), false);
+    assert.ok(elapsed < 2500, `Expected faster completed hibernation, took ${elapsed}ms`);
+  } finally {
+    await session.close();
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("waking runtime during hibernation preserves new telemetry socket and session lease", { timeout: 15000 }, async () => {
+  const cacheDir = await fs.mkdtemp(path.join("/tmp", "useui-wake-"));
+  const session = new Session([], {
+    USEUI_CACHE_DIR: cacheDir,
+    USEUI_VISUAL_FEEDBACK: "1",
+    USEUI_MENUBAR: "0",
+    USEUI_IDLE_TIMEOUT_MS: "300",
+  });
+  try {
+    await session.initialize();
+    const first = await session.tool("capabilities");
+    assert.equal(first.result.isError, false);
+    const firstPid = session.helperPid;
+    const records1 = JSON.parse(await fs.readFile(path.join(cacheDir, "sessions.json"), "utf8"));
+    assert.equal(records1.length, 1);
+    const firstSock = records1[0].telemetrySock;
+    assert.ok(firstSock);
+
+    // Wait right until hibernation triggers, then immediately send another call.
+    await new Promise((r) => setTimeout(r, 320));
+    const second = await session.tool("capabilities");
+    assert.equal(second.result.isError, false);
+    assert.equal(session.runtimeStartedEvents.length, 2);
+    const secondPid = session.helperPid;
+    assert.notEqual(secondPid, firstPid);
+    assert.equal(alive(firstPid), false);
+    assert.ok(alive(secondPid));
+
+    // Verify new lease and generation-scoped telemetry socket remain intact after old runtime exits.
+    const records2 = JSON.parse(await fs.readFile(path.join(cacheDir, "sessions.json"), "utf8"));
+    assert.equal(records2.length, 1);
+    assert.notEqual(records2[0].telemetrySock, firstSock);
+    await fs.access(records2[0].telemetrySock);
+  } finally {
+    await session.close();
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("SIGKILL of menu bar leader immediately fails over leadership to follower", { timeout: 15000 }, async () => {
+  const cacheDir = await fs.mkdtemp(path.join("/tmp", "useui-mbkill-"));
+  const env = { USEUI_CACHE_DIR: cacheDir, USEUI_VISUAL_FEEDBACK: "1", USEUI_MENUBAR: "1" };
+  const first = new Session([], env);
+  const second = new Session([], env);
+  try {
+    await Promise.all([first.initialize(), second.initialize()]);
+    await first.tool("capabilities");
+    const lockPath = path.join(cacheDir, "menubar.lock");
+    let leaderPid = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const text = (await fs.readFile(lockPath, "utf8")).trim();
+        if (text) { leaderPid = Number(text); break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(leaderPid, first.helperPid);
+
+    await second.tool("capabilities");
+    assert.ok(second.helperPid);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(Number((await fs.readFile(lockPath, "utf8")).trim()), first.helperPid);
+
+    // Crash the leader runtime abruptly with SIGKILL; kernel NOTE_EXIT + flock release must wake follower.
+    process.kill(first.helperPid, "SIGKILL");
+    let newLeader = null;
+    for (let i = 0; i < 40; i++) {
+      const text = (await fs.readFile(lockPath, "utf8")).trim();
+      if (Number(text) === second.helperPid) { newLeader = Number(text); break; }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(newLeader, second.helperPid);
+  } finally {
+    await first.close().catch(() => {});
+    await second.close().catch(() => {});
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+});

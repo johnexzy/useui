@@ -53,20 +53,23 @@ def smoke_host(command, directory, environment, ending):
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     helper = []
     ready = threading.Event()
+    started = threading.Event()
     def diagnostics():
         for line in process.stderr:
             try:
                 value = json.loads(line)
-                if value.get("event") == "runtime_started":
+                if value.get("event") == "host_ready":
+                    ready.set()
+                elif value.get("event") == "runtime_started":
                     helper.append(value["helperPid"])
+                    started.set()
                     ready.set()
             except (ValueError, KeyError):
                 pass  # Framework diagnostics never become protocol stdout or a permissions claim.
     thread = threading.Thread(target=diagnostics, daemon=True)
     thread.start()
     try:
-        assert ready.wait(8), "Bundled helper handshake failed"
-        assert len(helper) == 1 and alive(helper[0])
+        assert ready.wait(8), "Packaged host did not become ready"
         def call(ident, method, params):
             send(process, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
             reply = read_json(process)
@@ -80,6 +83,7 @@ def smoke_host(command, directory, environment, ending):
         assert {tool["name"] for tool in tools} == {
             "capabilities", "browser", "targets", "open", "clipboard", "observe", "act", "waitFor", "session"
         }
+        assert len(helper) == 0, "Idle MCP session should not eagerly spawn useui-runtime"
         epochs = set()
         ids = set()
         for ident in range(3, 6):
@@ -92,7 +96,8 @@ def smoke_host(command, directory, environment, ending):
             assert all(isinstance(value, bool) for value in caps["permissions"].values())
             epochs.add(response["epoch"])
             ids.add(response["id"])
-        assert len(epochs) == 1 and len(ids) == 3 and len(helper) == 1
+        assert started.wait(2), "Bundled helper handshake event missing"
+        assert len(epochs) == 1 and len(ids) == 3 and len(helper) == 1 and alive(helper[0])
         if ending is None:
             process.stdin.close()
         else:
