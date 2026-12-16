@@ -36,6 +36,7 @@ final class RuntimeProcess: @unchecked Sendable {
         session = RuntimeSession(visualFeedback: visualFeedback, livePreview: livePreview,
                                  menuBar: menuBar, telemetrySocketPath: telemetrySocketPath,
                                  visualIdentity: visualIdentity,
+                                 hostPid: hostPid,
                                  onQuit: { [weak self] in self?.requestGracefulQuit() },
                                  onQuitAll: { [weak self] in self?.requestGracefulQuitAll() },
                                  emit: { [weak self] response in

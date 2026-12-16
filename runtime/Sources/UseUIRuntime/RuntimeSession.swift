@@ -62,6 +62,7 @@ public final class RuntimeSession: @unchecked Sendable {
                 menuBar: Bool = false,
                 telemetrySocketPath: String? = nil,
                 visualIdentity: RuntimeVisualIdentity = RuntimeVisualIdentity(),
+                hostPid: pid_t? = nil,
                 onQuit: @escaping @Sendable () -> Void = {},
                 onQuitAll: @escaping @Sendable () -> Void = {},
                 emit: @escaping @Sendable (Response) -> Void,
@@ -77,6 +78,8 @@ public final class RuntimeSession: @unchecked Sendable {
         }) : nil
         let island: MenuBarIsland? = menuBar ? MenuBarIsland(
             identity: visualIdentity,
+            hostPid: hostPid,
+            telemetrySocketPath: telemetrySocketPath,
             overlayEnabled: visualFeedback,
             onToggleOverlay: { enabled in overlay?.isEnabled = enabled },
             onSelectMotion: { style in overlay?.motionStyle = style },
@@ -99,6 +102,29 @@ public final class RuntimeSession: @unchecked Sendable {
 
         if let telemetrySocketPath, !telemetrySocketPath.isEmpty, (island != nil || preview != nil || overlay != nil) {
             let listener = TelemetryListener(socketPath: telemetrySocketPath) { event in
+                if event.source == "menubar_control" {
+                    DispatchQueue.main.async {
+                        switch event.label {
+                        case "setOverlay":
+                            overlay?.isEnabled = (event.detail != "false")
+                        case "setMotion":
+                            switch event.detail {
+                            case "snappy": overlay?.motionStyle = .snappy
+                            case "reduced": overlay?.motionStyle = .reduced
+                            default: overlay?.motionStyle = .signatureArc
+                            }
+                        case "hideOverlay":
+                            overlay?.hide()
+                        case "toggleLiveView":
+                            preview?.toggle()
+                        case "duplicateLiveView":
+                            preview?.duplicateView()
+                        default:
+                            break
+                        }
+                    }
+                    return
+                }
                 if event.source == "native" && event.phase == "intent" {
                     if let pid = event.targetPid, let wid = event.targetWindowId {
                         overlay?.recordIntent(event.label, target: TargetKey(pid: pid, windowId: wid))
@@ -159,11 +185,16 @@ public final class RuntimeSession: @unchecked Sendable {
             let bar = menuBar
             let done = didShutdown
             livePreview.windDownAndDismiss {
-                bar?.shutdown()
-                done()
+                if let bar {
+                    bar.shutdown { done() }
+                } else {
+                    done()
+                }
             }
+        } else if let bar = menuBar {
+            let done = didShutdown
+            bar.shutdown { done() }
         } else {
-            menuBar?.shutdown()
             didShutdown()
         }
     }
@@ -204,7 +235,7 @@ public final class RuntimeSession: @unchecked Sendable {
             guard session == nil else { reject(request, code: .authorityDenied, "session already initialized"); return }
             guard context.interruption == nil else { respond(request, interruptedBody(request, .deadlineExceeded)); return }
             session = SessionContext(epoch: epoch, authority: hello.authority)
-            respond(request, .hello(HelloResult(helperVersion: "1.1.0", selectedVersion: Limits.version)))
+            respond(request, .hello(HelloResult(helperVersion: "1.2.0", selectedVersion: Limits.version)))
             return
         }
         guard let session else { reject(request, code: .authorityDenied, "host hello is required"); return }

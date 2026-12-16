@@ -121,8 +121,8 @@ final class TelemetryListener: @unchecked Sendable {
     }
 
     func start() {
-        queue.async { [weak self] in
-            self?.openAndListen()
+        queue.sync {
+            openAndListen()
         }
     }
 

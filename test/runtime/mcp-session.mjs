@@ -16,11 +16,13 @@ export const deadline = async (promise, ms = 5000) => {
 export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { if (e.code === "ESRCH") return false; throw e; } };
 
 export class Session {
-  constructor(args = []) {
+  constructor(args = [], env = {}) {
     // Verify the installed pair works outside the repository and SwiftPM build directory.
-    this.child = spawn(host, args, { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawn(host, args, { cwd: os.tmpdir(), env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
     this.exit = once(this.child, "exit");
     this.pending = new Map(); this.next = 0; this.diagnostics = "";
+    this.runtimeStartedEvents = [];
+    this.hibernatedEvents = [];
     this.ready = new Promise((resolve) => { this.resolveReady = resolve; });
     this.output = createInterface({ input: this.child.stdout });
     this.output.on("line", (line) => {
@@ -29,11 +31,27 @@ export class Session {
       assert.ok(pending, `Unexpected or duplicate MCP response ${response.id}`);
       this.pending.delete(response.id); pending.resolve(response);
     });
+    let diagPartial = "";
     this.child.stderr.on("data", (bytes) => {
-      this.diagnostics += bytes.toString();
-      for (const line of this.diagnostics.split("\n")) {
-        try { const event = JSON.parse(line); if (event.event === "runtime_started") { this.helperPid = event.helperPid; this.resolveReady(event); } }
-        catch {} // Stderr may include compiler/framework diagnostics, never stdout.
+      const text = bytes.toString();
+      this.diagnostics += text;
+      diagPartial += text;
+      let nl;
+      while ((nl = diagPartial.indexOf("\n")) >= 0) {
+        const line = diagPartial.slice(0, nl);
+        diagPartial = diagPartial.slice(nl + 1);
+        try {
+          const event = JSON.parse(line);
+          if (event.event === "host_ready") { this.resolveReady(event); }
+          if (event.event === "runtime_started") {
+            this.helperPid = event.helperPid;
+            this.runtimeStartedEvents.push(event);
+            this.resolveReady(event);
+          }
+          if (event.event === "runtime_hibernated") {
+            this.hibernatedEvents.push(event);
+          }
+        } catch {} // Stderr may include compiler/framework diagnostics, never stdout.
       }
     });
     this.child.on("exit", () => {

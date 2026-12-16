@@ -11,24 +11,42 @@ final class UISnapshotTests: XCTestCase {
             overlayEnabled: true,
             motionStyle: .signatureArc,
             onToggleOverlay: { _ in }, onSelectMotion: { _ in }, onToggleLiveView: {},
-            onDuplicateLiveView: {}, onQuit: {}, onQuitAll: {}
+            onDuplicateLiveView: {}, onToggleSessionLiveView: { _ in }, onQuitSession: { _ in },
+            onQuit: {}, onQuitAll: {}
         )
         let now = Date()
         let items = [
-            ActivityTimelineItem(source: "browser", label: "Filling invoice", detail: "billing.example.com", status: "active", timestamp: now),
-            ActivityTimelineItem(source: "browser", label: "Opening invoice form", detail: "Background tab", status: "done", timestamp: now.addingTimeInterval(-6)),
-            ActivityTimelineItem(source: "native", label: "Choosing a folder", detail: "Preview", status: "foreground", timestamp: now.addingTimeInterval(-42)),
-            ActivityTimelineItem(source: "native", label: "Pressing Export", detail: "Preview", status: "error", timestamp: now.addingTimeInterval(-75)),
-            ActivityTimelineItem(source: "session", label: "Session started", detail: "UseUI", status: "done", timestamp: now.addingTimeInterval(-130)),
+            ActivityTimelineItem(source: "browser", label: "Filling invoice", detail: "billing.example.com", status: "active", timestamp: now, sessionLabel: "UseUI", sessionSlot: 0),
+            ActivityTimelineItem(source: "browser", label: "Opening invoice form", detail: "Background tab", status: "done", timestamp: now.addingTimeInterval(-6), sessionLabel: "UseUI · 2", sessionSlot: 1),
+            ActivityTimelineItem(source: "native", label: "Choosing a folder", detail: "Preview", status: "foreground", timestamp: now.addingTimeInterval(-42), sessionLabel: "UseUI", sessionSlot: 0),
+            ActivityTimelineItem(source: "native", label: "Pressing Export", detail: "Preview", status: "error", timestamp: now.addingTimeInterval(-75), sessionLabel: "UseUI", sessionSlot: 0),
+            ActivityTimelineItem(source: "session", label: "Session started", detail: "UseUI", status: "done", timestamp: now.addingTimeInterval(-130), sessionLabel: "UseUI", sessionSlot: 0),
+        ]
+        let twoSessions = [
+            SessionRowState(hostPid: 1001, sessionId: "sess-1001", slot: 0, label: "UseUI", telemetrySock: "/tmp/t1.sock", isSelf: true, isWorking: true, lastLabel: "Filling invoice"),
+            SessionRowState(hostPid: 1002, sessionId: "sess-1002", slot: 1, label: "UseUI · 2", telemetrySock: "/tmp/t2.sock", isSelf: false, isWorking: false, lastLabel: nil),
         ]
         let view = controller.view
-        controller.refreshSessionCount(2)
-        controller.refresh(items: items, activeLabel: "Filling invoice", accent: nil)
+        controller.refresh(items: items, activeLabel: "Filling invoice", accent: nil, sessions: twoSessions)
         try snapshot(view, name: "menu-bar-popover")
 
-        controller.refreshSessionCount(1)
-        controller.refresh(items: [], activeLabel: nil, accent: nil)
+        controller.refresh(items: [], activeLabel: nil, accent: nil, sessions: [twoSessions[0]])
         try snapshot(view, name: "menu-bar-popover-idle")
+
+        let eightSessions = (0..<8).map { slot in
+            SessionRowState(
+                hostPid: pid_t(2000 + slot),
+                sessionId: "sess-\(2000 + slot)",
+                slot: slot,
+                label: slot == 0 ? "UseUI" : "UseUI · \(slot + 1)",
+                telemetrySock: "/tmp/t\(slot).sock",
+                isSelf: slot == 0,
+                isWorking: slot % 2 == 0,
+                lastLabel: slot % 2 == 0 ? "Working" : nil
+            )
+        }
+        controller.refresh(items: items, activeLabel: "Filling invoice", accent: nil, sessions: eightSessions)
+        try snapshot(view, name: "menu-bar-popover-overflow")
     }
 
     func snapshot(_ view: NSView, name: String) throws {

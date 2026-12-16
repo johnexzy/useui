@@ -96,7 +96,7 @@ impl std::fmt::Display for ClientError {
 impl std::error::Error for ClientError {}
 
 impl ClientError {
-    pub(crate) fn new(kind: ClientErrorKind, message: &'static str) -> Self {
+    pub fn new(kind: ClientErrorKind, message: &'static str) -> Self {
         Self {
             kind,
             message,

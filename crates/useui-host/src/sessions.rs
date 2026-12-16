@@ -9,12 +9,22 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::PermissionsExt,
+    io::{Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 pub const MAX_SLOTS: usize = 6;
+static NEXT_LEASE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_generation() -> u64 {
+    NEXT_LEASE_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +33,10 @@ struct SessionRecord {
     session_id: String,
     slot: usize,
     label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    telemetry_sock: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    generation: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -94,38 +108,81 @@ pub struct SessionLease {
     identity: SessionIdentity,
     registry_dir: PathBuf,
     pid: u32,
+    generation: u64,
 }
 
 impl SessionLease {
-    pub fn acquire(custom_label: Option<String>) -> Self {
-        let dir = default_registry_dir();
-        Self::acquire_in(dir, std::process::id(), custom_label)
+    pub fn acquire(custom_label: Option<String>, telemetry_sock: Option<PathBuf>) -> Self {
+        let dir = default_cache_dir();
+        Self::acquire_in(dir, std::process::id(), custom_label, telemetry_sock)
     }
 
-    pub fn acquire_in(registry_dir: PathBuf, pid: u32, custom_label: Option<String>) -> Self {
+    pub fn acquire_in(
+        registry_dir: PathBuf,
+        pid: u32,
+        custom_label: Option<String>,
+        telemetry_sock: Option<PathBuf>,
+    ) -> Self {
+        Self::acquire_with_generation_in(
+            registry_dir,
+            pid,
+            custom_label,
+            telemetry_sock,
+            next_generation(),
+        )
+    }
+
+    pub fn acquire_with_generation_in(
+        registry_dir: PathBuf,
+        pid: u32,
+        custom_label: Option<String>,
+        telemetry_sock: Option<PathBuf>,
+        generation: u64,
+    ) -> Self {
         let session_id = format!("sess-{pid}");
-        let slot = allocate_slot(&registry_dir, pid, &session_id, custom_label.as_deref())
-            .unwrap_or_default();
+        let sock_str = telemetry_sock.map(|p| p.to_string_lossy().into_owned());
+        let slot = allocate_slot(
+            &registry_dir,
+            pid,
+            &session_id,
+            custom_label.as_deref(),
+            sock_str,
+            generation,
+        )
+        .unwrap_or_default();
         let identity = SessionIdentity::for_slot(session_id, slot, custom_label);
         Self {
             identity,
             registry_dir,
             pid,
+            generation,
         }
     }
 
     pub fn identity(&self) -> &SessionIdentity {
         &self.identity
     }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl Drop for SessionLease {
     fn drop(&mut self) {
-        let _ = release_slot(&self.registry_dir, self.pid, &self.identity.id);
+        let _ = release_slot(
+            &self.registry_dir,
+            self.pid,
+            &self.identity.id,
+            self.generation,
+        );
     }
 }
 
-fn default_registry_dir() -> PathBuf {
+pub fn default_cache_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("USEUI_CACHE_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
@@ -139,6 +196,8 @@ fn allocate_slot(
     pid: u32,
     session_id: &str,
     custom_label: Option<&str>,
+    telemetry_sock: Option<String>,
+    generation: u64,
 ) -> std::io::Result<usize> {
     fs::create_dir_all(dir)?;
     let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
@@ -148,9 +207,9 @@ fn allocate_slot(
     let mut records = read_records(&data_path);
     records.retain(|r| r.pid != pid && process_alive(r.pid));
 
-    let slot = (0..MAX_SLOTS)
+    let slot = (0..)
         .find(|candidate| !records.iter().any(|r| r.slot == *candidate))
-        .unwrap_or(records.len() % MAX_SLOTS);
+        .unwrap_or(0);
 
     let label = custom_label
         .filter(|s| !s.trim().is_empty())
@@ -167,13 +226,15 @@ fn allocate_slot(
         session_id: session_id.to_string(),
         slot,
         label,
+        telemetry_sock,
+        generation,
     });
     write_records(&data_path, &records)?;
     drop(lock_file);
     Ok(slot)
 }
 
-fn release_slot(dir: &Path, pid: u32, session_id: &str) -> std::io::Result<()> {
+fn release_slot(dir: &Path, pid: u32, session_id: &str, generation: u64) -> std::io::Result<()> {
     let lock_path = dir.join("sessions.lock");
     if !lock_path.exists() {
         return Ok(());
@@ -181,7 +242,10 @@ fn release_slot(dir: &Path, pid: u32, session_id: &str) -> std::io::Result<()> {
     let lock_file = open_locked(&lock_path)?;
     let data_path = dir.join("sessions.json");
     let mut records = read_records(&data_path);
-    records.retain(|r| !(r.pid == pid && r.session_id == session_id) && process_alive(r.pid));
+    records.retain(|r| {
+        !(r.pid == pid && r.session_id == session_id && r.generation == generation)
+            && process_alive(r.pid)
+    });
     write_records(&data_path, &records)?;
     drop(lock_file);
     Ok(())
@@ -193,6 +257,7 @@ fn open_locked(path: &Path) -> std::io::Result<File> {
         .read(true)
         .write(true)
         .truncate(false)
+        .mode(0o600)
         .open(path)?;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     use std::os::unix::io::AsRawFd;
@@ -233,16 +298,30 @@ fn read_records(path: &Path) -> Vec<SessionRecord> {
 }
 
 fn write_records(path: &Path, records: &[SessionRecord]) -> std::io::Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    file.seek(SeekFrom::Start(0))?;
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     let bytes = serde_json::to_vec(records).map_err(std::io::Error::other)?;
-    file.write_all(&bytes)?;
-    file.flush()
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!("sessions.json.tmp.{}.{seq}", std::process::id());
+    let tmp_path = path.with_file_name(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        file.write_all(&bytes)?;
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -257,20 +336,20 @@ mod tests {
 
         // Simulate an already-live session occupying slot 0 under our own live PID?
         // Use a live parent PID + current PID so process_alive() is genuinely true for both.
-        let lease_a = SessionLease::acquire_in(dir.clone(), pid, Some("Agent A".into()));
+        let lease_a = SessionLease::acquire_in(dir.clone(), pid, Some("Agent A".into()), None);
         assert_eq!(lease_a.identity().slot, 0);
         assert_eq!(lease_a.identity().chrome_color, "cyan");
 
         // Re-acquiring with the same PID replaces its slot cleanly.
         // Using PID 1 (launchd, always alive on macOS) simulates a second concurrent process!
-        let lease_b = SessionLease::acquire_in(dir.clone(), 1, Some("Agent B".into()));
+        let lease_b = SessionLease::acquire_in(dir.clone(), 1, Some("Agent B".into()), None);
         assert_eq!(lease_b.identity().slot, 1);
         assert_eq!(lease_b.identity().chrome_color, "blue");
 
         drop(lease_a);
 
         // Next process reclaims freed slot 0 cleanly.
-        let lease_c = SessionLease::acquire_in(dir.clone(), pid, None);
+        let lease_c = SessionLease::acquire_in(dir.clone(), pid, None, None);
         assert_eq!(lease_c.identity().slot, 0);
         assert_eq!(lease_c.identity().label, "UseUI");
 
@@ -289,12 +368,92 @@ mod tests {
             session_id: "sess-999999".into(),
             slot: 0,
             label: "Stale".into(),
+            telemetry_sock: None,
+            generation: 0,
         }];
         write_records(&dir.join("sessions.json"), &stale).unwrap();
 
-        let lease = SessionLease::acquire_in(dir.clone(), std::process::id(), None);
+        let lease = SessionLease::acquire_in(dir.clone(), std::process::id(), None, None);
         assert_eq!(lease.identity().slot, 0);
         drop(lease);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allocates_unique_slots_beyond_palette_size() {
+        let dir =
+            std::env::temp_dir().join(format!("useui-sessions-overflow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Seed 6 occupied slots (0..5) using PID 1 so process_alive() treats them as live.
+        let seeded: Vec<SessionRecord> = (0..MAX_SLOTS)
+            .map(|slot| SessionRecord {
+                pid: 1,
+                session_id: format!("sess-seed-{slot}"),
+                slot,
+                label: format!("Seed {slot}"),
+                telemetry_sock: None,
+                generation: 0,
+            })
+            .collect();
+        write_records(&dir.join("sessions.json"), &seeded).unwrap();
+
+        let lease = SessionLease::acquire_in(dir.clone(), std::process::id(), None, None);
+        assert_eq!(lease.identity().slot, MAX_SLOTS);
+        assert_eq!(lease.identity().label, format!("UseUI · {}", MAX_SLOTS + 1));
+        assert_eq!(lease.identity().chrome_color, "cyan");
+        drop(lease);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_lease_drop_does_not_remove_newer_generation_record() {
+        let dir = std::env::temp_dir().join(format!("useui-sessions-gen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pid = std::process::id();
+
+        let lease_old = SessionLease::acquire_with_generation_in(
+            dir.clone(),
+            pid,
+            None,
+            Some(dir.join("telemetry-old.sock")),
+            10,
+        );
+        let lease_new = SessionLease::acquire_with_generation_in(
+            dir.clone(),
+            pid,
+            None,
+            Some(dir.join("telemetry-new.sock")),
+            11,
+        );
+
+        // Dropping the superseded generation must leave the newer record intact.
+        drop(lease_old);
+        let records = read_records(&dir.join("sessions.json"));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].generation, 11);
+        assert_eq!(
+            records[0].telemetry_sock.as_deref(),
+            Some(dir.join("telemetry-new.sock").to_string_lossy().as_ref())
+        );
+
+        // Verify atomic write left no temp files and preserved 0600 permissions.
+        let mode = fs::metadata(dir.join("sessions.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_tmps.is_empty());
+
+        drop(lease_new);
+        let records_after = read_records(&dir.join("sessions.json"));
+        assert!(records_after.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
